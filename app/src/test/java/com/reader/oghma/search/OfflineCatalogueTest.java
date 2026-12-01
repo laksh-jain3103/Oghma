@@ -31,4 +31,14 @@ public class OfflineCatalogueTest {
         assertEquals("The Wonderful Wizard of Oz", url.queryParameter("page"));
         assertEquals("epub-3", url.queryParameter("format"));
     }
+    @Test
+    public void findsPublicDomainPdfAlongsideTheBundledEpub() {
+        List<UnifiedBookItem> books = OfflineCatalogue.find("frankenstein");
+        assertEquals(UnifiedBookItem.Source.BUNDLED, books.get(0).source);
+        assertEquals("epub", books.get(0).downloadFormat);
+        UnifiedBookItem scan = books.get(1);
+        assertEquals(UnifiedBookItem.Source.WIKIMEDIA_COMMONS, scan.source);
+        assertEquals("pdf", scan.downloadFormat);
+        assertEquals("upload.wikimedia.org", HttpUrl.get(scan.downloadUrl).host());
+    }
 }

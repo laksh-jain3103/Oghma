@@ -136,9 +136,9 @@ public class GoogleBooksAdapter
 
         if (book.isDownloadable) {
             String action = book.source == UnifiedBookItem.Source.BUNDLED
-                    ? "Add offline" : "Download EPUB";
+                    ? "Add offline" : "Download " + book.downloadFormat.toUpperCase(java.util.Locale.ROOT);
             holder.sourceStatus.setText(book.source.label + " • " + action);
-            holder.sourceStatus.setTextColor(0xFF00C853);
+            holder.sourceStatus.setTextColor(holder.itemView.getContext().getColor(R.color.success));
         } else if (book.previewUrl != null && !book.previewUrl.isEmpty()) {
             holder.sourceStatus.setText("Google Books • Preview only");
             holder.sourceStatus.setTextColor(0xFFA6ADC8);

@@ -1,6 +1,6 @@
 package com.reader.oghma.search;
 
-import com.reader.oghma.api.WikisourceClient;
+import com.reader.oghma.api.WikimediaClient;
 import com.reader.oghma.util.BookSearchMatcher;
 
 import java.util.ArrayList;
@@ -29,6 +29,19 @@ public final class OfflineCatalogue {
             {"The Tell-Tale Heart", "The Tell-Tale Heart", "Edgar Allan Poe"}
     };
 
+    private static final String COMMONS = "https://upload.wikimedia.org/wikipedia/commons/";
+    public static final String JEKYLL_PDF = COMMONS
+            + "1/1c/Strange_case_of_Dr._Jekyll_and_Mr._Hyde_%28IA_strangecaseofdrj00stevrich%29.pdf";
+
+    private static final String[][] COMMONS_PDFS = {
+            {COMMONS + "4/47/Alice%27s_adventures_in_Wonderland_%28IA_adventuresalices00carrrich%29.pdf",
+                    "Alice's Adventures in Wonderland", "Lewis Carroll"},
+            {COMMONS + "6/6e/Frankenstein%3B_or%2C_The_modern_Prometheus_%28IA_cu31924105428902%29.pdf",
+                    "Frankenstein", "Mary Shelley"},
+            {JEKYLL_PDF, WIKISOURCE_TITLE, "Robert Louis Stevenson"},
+            {COMMONS + "5/51/The_Wonderful_Wizard_of_Oz.pdf", "The Wonderful Wizard of Oz", "L. Frank Baum"}
+    };
+
     private OfflineCatalogue() {
     }
 
@@ -38,15 +51,18 @@ public final class OfflineCatalogue {
         addMatches(books, STARTER_BOOKS, UnifiedBookItem.Source.BUNDLED, normalized);
         if (!normalized.isEmpty()) {
             addMatches(books, WIKISOURCE_BOOKS, UnifiedBookItem.Source.WIKISOURCE, normalized);
+            addMatches(books, COMMONS_PDFS, UnifiedBookItem.Source.WIKIMEDIA_COMMONS, normalized);
         }
         return books;
     }
 
     private static void addMatches(List<UnifiedBookItem> results, String[][] catalogue,
                                    UnifiedBookItem.Source source, String query) {
+        boolean pdf = source == UnifiedBookItem.Source.WIKIMEDIA_COMMONS;
+        String format = pdf ? "pdf" : "epub";
         for (String[] edition : catalogue) {
             if (!BookSearchMatcher.matches(normalize(edition[1]), normalize(edition[2]),
-                    "epub", null, query)) {
+                    format, null, query)) {
                 continue;
             }
             UnifiedBookItem book = new UnifiedBookItem();
@@ -54,11 +70,12 @@ public final class OfflineCatalogue {
             book.title = edition[1];
             book.author = edition[2];
             book.isDownloadable = true;
+            book.downloadFormat = format;
             if (source == UnifiedBookItem.Source.BUNDLED) {
                 book.assetPath = "starter/" + edition[0] + ".epub";
                 book.coverUrl = "file:///android_asset/starter/" + edition[0] + ".jpg";
             } else {
-                book.downloadUrl = WikisourceClient.exportUrl(edition[0]);
+                book.downloadUrl = pdf ? edition[0] : WikimediaClient.exportUrl(edition[0]);
             }
             results.add(book);
         }

@@ -30,6 +30,14 @@ public class CatalogueStatusTest {
                         bytes("{\"count\":1,\"results\":[]}")));
     }
 
+    @Test
+    public void validatesTheCommonsPdfStatusResponse() {
+        assertEquals(CatalogueStatus.State.AVAILABLE,
+                CatalogueStatus.classify(CatalogueStatus.Endpoint.COMMONS_PDF, true, bytes("%PDF-1.5")));
+        assertEquals(CatalogueStatus.State.UNAVAILABLE,
+                CatalogueStatus.classify(CatalogueStatus.Endpoint.COMMONS_PDF, true, bytes("<html>")));
+    }
+
     private byte[] bytes(String text) {
         return text.getBytes(StandardCharsets.UTF_8);
     }

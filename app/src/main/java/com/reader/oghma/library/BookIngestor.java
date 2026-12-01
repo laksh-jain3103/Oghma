@@ -323,10 +323,11 @@ public class BookIngestor {
         });
     }
 
-    void importCatalogueEpub(InputStream epub, UnifiedBookItem edition, Consumer<String> onComplete) {
+    void importCatalogueBook(InputStream bookStream, UnifiedBookItem edition, String format,
+                             Consumer<String> onComplete) {
         executor.execute(() -> {
             File destination = null;
-            try (InputStream input = epub) {
+            try (InputStream input = bookStream) {
                 String key = edition.catalogueKey();
                 if (repository.hasCatalogueBook(key)) {
                     onComplete.accept("This edition is already in your library.");
@@ -335,24 +336,35 @@ public class BookIngestor {
 
                 File directory = new File(context.getFilesDir(), "books");
                 directory.mkdirs();
-                destination = File.createTempFile("catalogue-", ".epub", directory);
+                destination = File.createTempFile("catalogue-", "." + format, directory);
                 copyFile(input, destination);
 
                 Book book = new Book();
                 book.title = edition.title;
                 book.author = edition.author;
                 book.filePath = destination.getAbsolutePath();
-                book.format = "epub";
+                book.format = format;
                 book.addedAt = System.currentTimeMillis();
                 book.catalogueKey = key;
                 book.catalogueSource = edition.source.label;
-                extractEpubDetails(destination, book, edition.categories, onComplete);
+                if ("pdf".equals(format)) {
+                    File cover = generatePdfThumbnail(destination);
+                    if (cover == null) {
+                        destination.delete();
+                        onComplete.accept("The PDF could not be opened.");
+                        return;
+                    }
+                    book.coverPath = cover.getAbsolutePath();
+                    saveCatalogueBook(book, edition.categories, onComplete);
+                } else {
+                    extractEpubDetails(destination, book, edition.categories, onComplete);
+                }
             } catch (Exception exception) {
                 if (destination != null) {
                     destination.delete();
                 }
-                android.util.Log.e("BookIngestor", "Could not save catalog EPUB", exception);
-                onComplete.accept("The EPUB could not be saved to your library.");
+                android.util.Log.e("BookIngestor", "Could not save catalog book", exception);
+                onComplete.accept("The book could not be saved to your library.");
             }
         });
     }
@@ -746,7 +758,7 @@ public class BookIngestor {
             android.util.Log.w("BookIngestor", "Could not add catalog edition", exception);
             onComplete.accept(exception instanceof android.database.sqlite.SQLiteConstraintException
                     ? "This edition is already in your library."
-                    : "The EPUB could not be added to your library.");
+                    : "The book could not be added to your library.");
             return;
         }
         onComplete.accept("Book added to your library.");

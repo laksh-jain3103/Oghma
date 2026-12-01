@@ -8,6 +8,7 @@ public class UnifiedBookItem {
     public enum Source {
         GUTENBERG("Project Gutenberg"),
         WIKISOURCE("Wikisource"),
+        WIKIMEDIA_COMMONS("Wikimedia Commons"),
         BUNDLED("Standard Ebooks"),
         GOOGLE_BOOKS("Google Books");
 
@@ -25,6 +26,7 @@ public class UnifiedBookItem {
     public String coverUrl;
     public boolean isDownloadable;
     public String downloadUrl;
+    public String downloadFormat = "epub";
     public String assetPath;
 
     public String catalogueKey() {
@@ -33,6 +35,8 @@ public class UnifiedBookItem {
                 return "gutenberg:" + gutenbergId;
             case WIKISOURCE:
                 return "wikisource:" + downloadUrl;
+            case WIKIMEDIA_COMMONS:
+                return "wikimedia-commons:" + downloadUrl;
             case BUNDLED:
                 return "bundled:" + assetPath;
             default:

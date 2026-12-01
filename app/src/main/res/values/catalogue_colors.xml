@@ -1,0 +1,6 @@
+<resources>
+    <color name="catalogue_online">#146332</color>
+    <color name="catalogue_offline">#A2223E</color>
+    <color name="catalogue_checking">#775500</color>
+    <color name="catalogue_browser_link">#174EA6</color>
+</resources>

@@ -11,7 +11,7 @@ import retrofit2.http.GET;
 import retrofit2.http.Streaming;
 import retrofit2.http.Url;
 
-public final class WikisourceClient {
+public final class WikimediaClient {
     private static final Api API = new Retrofit.Builder()
             .baseUrl("https://ws-export.wmcloud.org/")
             .client(new OkHttpClient.Builder()
@@ -31,7 +31,7 @@ public final class WikisourceClient {
         Call<ResponseBody> download(@Url String url);
     }
 
-    private WikisourceClient() {
+    private WikimediaClient() {
     }
 
     public static String exportUrl(String page) {

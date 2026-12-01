@@ -41,7 +41,7 @@ import com.reader.oghma.BuildConfig;
 import com.reader.oghma.R;
 import com.reader.oghma.api.CatalogueStatus;
 import com.reader.oghma.api.GoogleBooksClient;
-import com.reader.oghma.api.WikisourceClient;
+import com.reader.oghma.api.WikimediaClient;
 import com.reader.oghma.api.model.GoogleBooksResponse;
 import com.reader.oghma.api.model.GoogleBookItem;
 import com.reader.oghma.data.entity.Book;
@@ -2685,7 +2685,7 @@ public class LibraryFragment extends Fragment {
             return;
         }
         CatalogueStatus.Endpoint[] endpoints = CatalogueStatus.Endpoint.values();
-        android.widget.ArrayAdapter<String> rows = new android.widget.ArrayAdapter<>(
+        android.widget.ArrayAdapter<CharSequence> rows = new android.widget.ArrayAdapter<>(
                 requireContext(), android.R.layout.simple_list_item_1, catalogueStatusRows());
         catalogueStatusDialog = new AlertDialog.Builder(requireContext())
                 .setTitle("Source status")
@@ -2699,11 +2699,35 @@ public class LibraryFragment extends Fragment {
                 .setOnClickListener(view -> refreshCatalogueStatus());
     }
 
-    private List<String> catalogueStatusRows() {
-        List<String> rows = new ArrayList<>();
+    private List<CharSequence> catalogueStatusRows() {
+        List<CharSequence> rows = new ArrayList<>();
         for (CatalogueStatus.Endpoint endpoint : CatalogueStatus.Endpoint.values()) {
             CatalogueStatus.State state = catalogueStates.getOrDefault(endpoint, CatalogueStatus.State.CHECKING);
-            rows.add(endpoint.label + " · " + state.label + "\nOpen checked endpoint in browser");
+            int statusColor;
+            switch (state) {
+                case AVAILABLE:
+                    statusColor = R.color.catalogue_online;
+                    break;
+                case CHECKING:
+                    statusColor = R.color.catalogue_checking;
+                    break;
+                default:
+                    statusColor = R.color.catalogue_offline;
+                    break;
+            }
+            android.text.SpannableStringBuilder row =
+                    new android.text.SpannableStringBuilder(endpoint.label + " · ");
+            int statusStart = row.length();
+            row.append(state.label);
+            row.setSpan(new android.text.style.ForegroundColorSpan(requireContext().getColor(statusColor)),
+                    statusStart, row.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            row.append("\n");
+            int linkStart = row.length();
+            row.append("Check in browser");
+            row.setSpan(new android.text.style.ForegroundColorSpan(
+                            requireContext().getColor(R.color.catalogue_browser_link)),
+                    linkStart, row.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            rows.add(row);
         }
         return rows;
     }
@@ -2726,12 +2750,13 @@ public class LibraryFragment extends Fragment {
                 || gutendex == CatalogueStatus.State.UNAVAILABLE) {
             message = "Oghma couldn’t reach Gutendex search. See Source status for details.";
         }
+        catalogueStatusMessage.setTextColor(requireContext().getColor(R.color.error));
         catalogueStatusMessage.setText(message);
         catalogueStatusMessage.setVisibility(message == null ? View.GONE : View.VISIBLE);
 
         if (catalogueStatusDialog != null && catalogueStatusDialog.isShowing()) {
             @SuppressWarnings("unchecked")
-            android.widget.ArrayAdapter<String> rows = (android.widget.ArrayAdapter<String>)
+            android.widget.ArrayAdapter<CharSequence> rows = (android.widget.ArrayAdapter<CharSequence>)
                     catalogueStatusDialog.getListView().getAdapter();
             rows.setNotifyOnChange(false);
             rows.clear();
@@ -3916,6 +3941,8 @@ public class LibraryFragment extends Fragment {
             return;
         }
         String key = book.catalogueKey();
+        String format = book.downloadFormat;
+        String formatLabel = format.toUpperCase(Locale.ROOT);
         if (!catalogueImports.add(key)) {
             Toast.makeText(requireContext(), "This edition is already being added.", Toast.LENGTH_SHORT).show();
             return;
@@ -3925,8 +3952,8 @@ public class LibraryFragment extends Fragment {
         BookIngestor ingestor = bookIngestor;
         if (book.assetPath != null) {
             try {
-                ingestor.importCatalogueEpub(context.getAssets().open(book.assetPath),
-                        book, message -> finishCatalogueImport(key, message, false));
+                ingestor.importCatalogueBook(context.getAssets().open(book.assetPath),
+                        book, format, message -> finishCatalogueImport(key, message, false));
             } catch (java.io.IOException exception) {
                 Log.e("CatalogueDownload", "Could not open bundled EPUB", exception);
                 finishCatalogueImport(key, "The bundled EPUB could not be opened.", false);
@@ -3940,10 +3967,10 @@ public class LibraryFragment extends Fragment {
         if (url.startsWith("http://")) {
             url = "https://" + url.substring(7);
         }
-        Call<ResponseBody> transfer = book.source == UnifiedBookItem.Source.WIKISOURCE
-                ? WikisourceClient.download(url)
-                : ProjectGutenbergClient.getApi().downloadEpub(url,
-                        "https://www.gutenberg.org/ebooks/" + book.gutenbergId);
+        Call<ResponseBody> transfer = book.source == UnifiedBookItem.Source.GUTENBERG
+                ? ProjectGutenbergClient.getApi().downloadEpub(url,
+                        "https://www.gutenberg.org/ebooks/" + book.gutenbergId)
+                : WikimediaClient.download(url);
         transfer.enqueue(new Callback<ResponseBody>() {
             @Override
             public void onResponse(@NonNull Call<ResponseBody> call,
@@ -3956,7 +3983,7 @@ public class LibraryFragment extends Fragment {
                     return;
                 }
                 try {
-                    downloadExecutor.execute(() -> saveCatalogueEpub(context, ingestor, body, book));
+                    downloadExecutor.execute(() -> saveCatalogueBook(context, ingestor, body, book, format));
                 } catch (java.util.concurrent.RejectedExecutionException exception) {
                     body.close();
                     finishCatalogueImport(key, "The download could not be started.", false);
@@ -3965,19 +3992,21 @@ public class LibraryFragment extends Fragment {
 
             @Override
             public void onFailure(@NonNull Call<ResponseBody> call, @NonNull Throwable exception) {
-                Log.w("CatalogueDownload", "EPUB request failed for " + book.source.label, exception);
-                finishCatalogueImport(key, "Oghma couldn’t download this EPUB from "
+                Log.w("CatalogueDownload", formatLabel + " request failed for " + book.source.label, exception);
+                finishCatalogueImport(key, "Oghma couldn’t download this " + formatLabel + " from "
                         + book.source.label + ".", true);
             }
         });
     }
 
-    private void saveCatalogueEpub(Context context, BookIngestor ingestor, ResponseBody responseBody,
-                                   UnifiedBookItem book) {
+    private void saveCatalogueBook(Context context, BookIngestor ingestor, ResponseBody responseBody,
+                                   UnifiedBookItem book, String format) {
+        String key = book.catalogueKey();
+        String formatLabel = format.toUpperCase(Locale.ROOT);
         File temporaryFile = null;
         boolean handedToImporter = false;
         try (ResponseBody body = responseBody) {
-            temporaryFile = File.createTempFile("catalogue-", ".epub", context.getCacheDir());
+            temporaryFile = File.createTempFile("catalogue-", "." + format, context.getCacheDir());
             try (InputStream input = body.byteStream();
                  FileOutputStream output = new FileOutputStream(temporaryFile)) {
                 byte[] buffer = new byte[8192];
@@ -3986,24 +4015,33 @@ public class LibraryFragment extends Fragment {
                     output.write(buffer, 0, count);
                 }
             }
-            if (!isValidEpub(temporaryFile)) {
-                finishCatalogueImport(book.catalogueKey(), book.source.label
-                        + " did not return a valid EPUB.", true);
+            if (!("pdf".equals(format) ? hasPdfHeader(temporaryFile) : isValidEpub(temporaryFile))) {
+                finishCatalogueImport(key, book.source.label
+                        + " did not return a valid " + formatLabel + ".", true);
                 return;
             }
 
-            File savedEpub = temporaryFile;
-            InputStream importStream = new FileInputStream(savedEpub);
-            ingestor.importCatalogueEpub(importStream, book, message -> {
-                savedEpub.delete();
-                finishCatalogueImport(book.catalogueKey(), message, false);
+            File savedFile = temporaryFile;
+            InputStream importStream = new FileInputStream(savedFile);
+            ingestor.importCatalogueBook(importStream, book, format, message -> {
+                savedFile.delete();
+                finishCatalogueImport(key, message, false);
             });
             handedToImporter = true;
         } catch (java.io.IOException exception) {
-            Log.w("CatalogueDownload", "Could not save EPUB from " + book.source.label, exception);
-            finishCatalogueImport(book.catalogueKey(), "The EPUB transfer could not be completed.", true);
+            Log.w("CatalogueDownload", "Could not save " + formatLabel + " from " + book.source.label, exception);
+            finishCatalogueImport(key, "The " + formatLabel + " transfer could not be completed.", true);
         } finally {
             if (!handedToImporter && temporaryFile != null) temporaryFile.delete();
+        }
+    }
+
+    private boolean hasPdfHeader(File file) throws java.io.IOException {
+        try (InputStream input = new FileInputStream(file)) {
+            for (byte expected : "%PDF-".getBytes(StandardCharsets.US_ASCII)) {
+                if (input.read() != expected) return false;
+            }
+            return true;
         }
     }
 

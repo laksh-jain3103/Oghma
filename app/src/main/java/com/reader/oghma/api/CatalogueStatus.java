@@ -24,7 +24,8 @@ public final class CatalogueStatus {
                 "https://www.gutenberg.org/ebooks/search.opds/?query=Alice", false),
         GUTENBERG_EPUB("Project Gutenberg EPUBs",
                 "https://www.gutenberg.org/ebooks/11.epub3.images", true),
-        WIKISOURCE("Wikisource EPUBs", WikisourceClient.exportUrl(OfflineCatalogue.WIKISOURCE_TITLE), true);
+        WIKISOURCE("Wikisource EPUBs", WikimediaClient.exportUrl(OfflineCatalogue.WIKISOURCE_TITLE), true),
+        COMMONS_PDF("Wikimedia Commons PDFs", OfflineCatalogue.JEKYLL_PDF, false);
 
         public final String label;
         public final String url;
@@ -62,7 +63,7 @@ public final class CatalogueStatus {
 
     public static Call check(Endpoint endpoint, Listener listener) {
         Request.Builder request = request(endpoint.url);
-        if (endpoint.epub) {
+        if (endpoint.epub || endpoint == Endpoint.COMMONS_PDF) {
             request.header("Range", "bytes=0-4095");
         }
         Call call = CLIENT.newCall(request.build());
@@ -101,6 +102,9 @@ public final class CatalogueStatus {
     }
 
     private static boolean matchesEndpoint(Endpoint endpoint, byte[] prefix, String text) {
+        if (endpoint == Endpoint.COMMONS_PDF) {
+            return text.startsWith("%pdf-");
+        }
         if (endpoint.epub) {
             return prefix.length >= 4 && prefix[0] == 'P' && prefix[1] == 'K'
                     && prefix[2] == 3 && prefix[3] == 4;
