@@ -324,7 +324,7 @@ public class BookIngestor {
     }
 
     void importCatalogueBook(InputStream bookStream, UnifiedBookItem edition, String format,
-                             Consumer<String> onComplete) {
+                             Consumer<String> onComplete, Runnable onInvalidBook) {
         executor.execute(() -> {
             File destination = null;
             try (InputStream input = bookStream) {
@@ -351,13 +351,13 @@ public class BookIngestor {
                     File cover = generatePdfThumbnail(destination);
                     if (cover == null) {
                         destination.delete();
-                        onComplete.accept("The PDF could not be opened.");
+                        onInvalidBook.run();
                         return;
                     }
                     book.coverPath = cover.getAbsolutePath();
                     saveCatalogueBook(book, edition.categories, onComplete);
                 } else {
-                    extractEpubDetails(destination, book, edition.categories, onComplete);
+                    extractEpubDetails(destination, book, edition.categories, onComplete, onInvalidBook);
                 }
             } catch (Exception exception) {
                 if (destination != null) {
@@ -692,11 +692,11 @@ public class BookIngestor {
             Book book,
             List<String> categories
     ) {
-        extractEpubDetails(epubFile, book, categories, null);
+        extractEpubDetails(epubFile, book, categories, null, null);
     }
 
     private void extractEpubDetails(File epubFile, Book book, List<String> categories,
-                                    Consumer<String> onComplete) {
+                                    Consumer<String> onComplete, Runnable onInvalidBook) {
         File coversDirectory = new File(context.getFilesDir(), "covers");
         if (!coversDirectory.exists()) {
             coversDirectory.mkdirs();
@@ -739,7 +739,7 @@ public class BookIngestor {
                         } else {
                             epubFile.delete();
                             android.util.Log.w("BookIngestor", message);
-                            onComplete.accept("The EPUB could not be opened.");
+                            onInvalidBook.run();
                         }
                     }
                 }

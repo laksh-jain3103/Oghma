@@ -25,7 +25,8 @@ public final class CatalogueStatus {
         GUTENBERG_EPUB("Project Gutenberg EPUBs",
                 "https://www.gutenberg.org/ebooks/11.epub3.images", true),
         WIKISOURCE("Wikisource EPUBs", WikimediaClient.exportUrl(OfflineCatalogue.WIKISOURCE_TITLE), true),
-        COMMONS_PDF("Wikimedia Commons PDFs", OfflineCatalogue.JEKYLL_PDF, false);
+        COMMONS_PDF("Wikimedia Commons PDFs", OfflineCatalogue.JEKYLL_PDF, false),
+        ARCHIVE_PDF("Internet Archive PDFs", OfflineCatalogue.ARCHIVE_PDF, false);
 
         public final String label;
         public final String url;
@@ -63,7 +64,7 @@ public final class CatalogueStatus {
 
     public static Call check(Endpoint endpoint, Listener listener) {
         Request.Builder request = request(endpoint.url);
-        if (endpoint.epub || endpoint == Endpoint.COMMONS_PDF) {
+        if (endpoint.epub || isPdf(endpoint)) {
             request.header("Range", "bytes=0-4095");
         }
         Call call = CLIENT.newCall(request.build());
@@ -101,8 +102,12 @@ public final class CatalogueStatus {
         return State.UNAVAILABLE;
     }
 
+    private static boolean isPdf(Endpoint endpoint) {
+        return endpoint == Endpoint.COMMONS_PDF || endpoint == Endpoint.ARCHIVE_PDF;
+    }
+
     private static boolean matchesEndpoint(Endpoint endpoint, byte[] prefix, String text) {
-        if (endpoint == Endpoint.COMMONS_PDF) {
+        if (isPdf(endpoint)) {
             return text.startsWith("%pdf-");
         }
         if (endpoint.epub) {

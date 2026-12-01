@@ -41,4 +41,29 @@ public class OfflineCatalogueTest {
         assertEquals("pdf", scan.downloadFormat);
         assertEquals("upload.wikimedia.org", HttpUrl.get(scan.downloadUrl).host());
     }
+    @Test
+    public void fallbackPreservesFormatAndMatchesTheWork() {
+        List<UnifiedBookItem> editions = OfflineCatalogue.find("frankenstein");
+        UnifiedBookItem scan = editions.get(1);
+        List<UnifiedBookItem> pdfSources = OfflineCatalogue.downloadSources(scan);
+        assertEquals(2, pdfSources.size());
+        assertEquals(UnifiedBookItem.Source.INTERNET_ARCHIVE, pdfSources.get(1).source);
+        assertEquals(scan.catalogueKey(), pdfSources.get(1).catalogueKey());
+        assertEquals("pdf", pdfSources.get(1).downloadFormat);
+
+        UnifiedBookItem gutenberg = new UnifiedBookItem();
+        gutenberg.source = UnifiedBookItem.Source.GUTENBERG;
+        gutenberg.title = "Frankenstein; Or, The Modern Prometheus";
+        gutenberg.author = "Mary Wollstonecraft Shelley";
+        gutenberg.gutenbergId = 84;
+        List<UnifiedBookItem> epubSources = OfflineCatalogue.downloadSources(gutenberg);
+        assertEquals(2, epubSources.size());
+        assertEquals("starter/frankenstein.epub", epubSources.get(1).assetPath);
+        assertEquals("epub", epubSources.get(1).downloadFormat);
+
+        gutenberg.gutenbergId = 999999;
+        gutenberg.title = "Frankenstein";
+        gutenberg.author = "Another Author";
+        assertEquals(1, OfflineCatalogue.downloadSources(gutenberg).size());
+    }
 }

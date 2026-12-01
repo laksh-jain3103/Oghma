@@ -3941,28 +3941,59 @@ public class LibraryFragment extends Fragment {
             return;
         }
         String key = book.catalogueKey();
-        String format = book.downloadFormat;
-        String formatLabel = format.toUpperCase(Locale.ROOT);
         if (!catalogueImports.add(key)) {
             Toast.makeText(requireContext(), "This edition is already being added.", Toast.LENGTH_SHORT).show();
             return;
         }
 
-        Context context = requireContext().getApplicationContext();
-        BookIngestor ingestor = bookIngestor;
+        List<UnifiedBookItem> sources = OfflineCatalogue.downloadSources(book);
+        if (book.source == UnifiedBookItem.Source.GUTENBERG
+                && catalogueStates.get(CatalogueStatus.Endpoint.GUTENBERG_EPUB) == CatalogueStatus.State.MAINTENANCE
+                && sources.size() > 1 && sources.get(1).assetPath != null) {
+            java.util.Collections.swap(sources, 0, 1);
+            Toast.makeText(requireContext(), "Gutenberg is under maintenance. Using the bundled edition.",
+                    Toast.LENGTH_SHORT).show();
+        }
+        tryCatalogueSources(requireContext().getApplicationContext(), bookIngestor,
+                sources.iterator(), key, null);
+    }
+
+    private void tryCatalogueSources(Context context, BookIngestor ingestor,
+                                     java.util.Iterator<UnifiedBookItem> sources, String key,
+                                     String previousFailure) {
+        if (!sources.hasNext()) {
+            finishCatalogueImport(key, previousFailure, true);
+            return;
+        }
+
+        UnifiedBookItem book = sources.next();
+        String format = book.downloadFormat;
+        String formatLabel = format.toUpperCase(Locale.ROOT);
+        java.util.function.Consumer<String> tryNext = failure ->
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                        tryCatalogueSources(context, ingestor, sources, key, failure));
+        Runnable invalidBook = () -> tryNext.accept(book.source.label
+                + " did not return a readable " + formatLabel + ".");
+        if (isAdded() && getView() != null && previousFailure != null) {
+            Toast.makeText(context, "Trying " + book.source.label + " for this " + formatLabel
+                    + "…", Toast.LENGTH_SHORT).show();
+        }
+
         if (book.assetPath != null) {
             try {
                 ingestor.importCatalogueBook(context.getAssets().open(book.assetPath),
-                        book, format, message -> finishCatalogueImport(key, message, false));
+                        book, format, message -> finishCatalogueImport(key, message, false), invalidBook);
             } catch (java.io.IOException exception) {
                 Log.e("CatalogueDownload", "Could not open bundled EPUB", exception);
-                finishCatalogueImport(key, "The bundled EPUB could not be opened.", false);
+                invalidBook.run();
             }
             return;
         }
 
-        Toast.makeText(requireContext(), "Downloading from " + book.source.label + "…",
-                Toast.LENGTH_SHORT).show();
+        if (previousFailure == null && isAdded() && getView() != null) {
+            Toast.makeText(context, "Downloading from " + book.source.label + "…",
+                    Toast.LENGTH_SHORT).show();
+        }
         String url = book.downloadUrl;
         if (url.startsWith("http://")) {
             url = "https://" + url.substring(7);
@@ -3978,12 +4009,11 @@ public class LibraryFragment extends Fragment {
                 ResponseBody body = response.body();
                 if (!response.isSuccessful() || body == null) {
                     if (response.errorBody() != null) response.errorBody().close();
-                    finishCatalogueImport(key, book.source.label + " returned HTTP "
-                            + response.code() + ".", true);
+                    tryNext.accept(book.source.label + " returned HTTP " + response.code() + ".");
                     return;
                 }
                 try {
-                    downloadExecutor.execute(() -> saveCatalogueBook(context, ingestor, body, book, format));
+                    downloadExecutor.execute(() -> saveCatalogueBook(context, ingestor, body, book, key, tryNext, invalidBook));
                 } catch (java.util.concurrent.RejectedExecutionException exception) {
                     body.close();
                     finishCatalogueImport(key, "The download could not be started.", false);
@@ -3993,15 +4023,16 @@ public class LibraryFragment extends Fragment {
             @Override
             public void onFailure(@NonNull Call<ResponseBody> call, @NonNull Throwable exception) {
                 Log.w("CatalogueDownload", formatLabel + " request failed for " + book.source.label, exception);
-                finishCatalogueImport(key, "Oghma couldn’t download this " + formatLabel + " from "
-                        + book.source.label + ".", true);
+                tryNext.accept("Oghma couldn’t download this " + formatLabel + " from "
+                        + book.source.label + ".");
             }
         });
     }
 
     private void saveCatalogueBook(Context context, BookIngestor ingestor, ResponseBody responseBody,
-                                   UnifiedBookItem book, String format) {
-        String key = book.catalogueKey();
+                                   UnifiedBookItem book, String key, java.util.function.Consumer<String> tryNext,
+                                   Runnable invalidBook) {
+        String format = book.downloadFormat;
         String formatLabel = format.toUpperCase(Locale.ROOT);
         File temporaryFile = null;
         boolean handedToImporter = false;
@@ -4011,13 +4042,20 @@ public class LibraryFragment extends Fragment {
                  FileOutputStream output = new FileOutputStream(temporaryFile)) {
                 byte[] buffer = new byte[8192];
                 int count;
-                while ((count = input.read(buffer)) != -1) {
+                while (true) {
+                    try {
+                        count = input.read(buffer);
+                    } catch (java.io.IOException exception) {
+                        Log.w("CatalogueDownload", "Interrupted download from " + book.source.label, exception);
+                        tryNext.accept("The download from " + book.source.label + " was interrupted.");
+                        return;
+                    }
+                    if (count == -1) break;
                     output.write(buffer, 0, count);
                 }
             }
             if (!("pdf".equals(format) ? hasPdfHeader(temporaryFile) : isValidEpub(temporaryFile))) {
-                finishCatalogueImport(key, book.source.label
-                        + " did not return a valid " + formatLabel + ".", true);
+                invalidBook.run();
                 return;
             }
 
@@ -4026,11 +4064,14 @@ public class LibraryFragment extends Fragment {
             ingestor.importCatalogueBook(importStream, book, format, message -> {
                 savedFile.delete();
                 finishCatalogueImport(key, message, false);
+            }, () -> {
+                savedFile.delete();
+                invalidBook.run();
             });
             handedToImporter = true;
         } catch (java.io.IOException exception) {
             Log.w("CatalogueDownload", "Could not save " + formatLabel + " from " + book.source.label, exception);
-            finishCatalogueImport(key, "The " + formatLabel + " transfer could not be completed.", true);
+            finishCatalogueImport(key, "The " + formatLabel + " could not be saved to this device.", false);
         } finally {
             if (!handedToImporter && temporaryFile != null) temporaryFile.delete();
         }

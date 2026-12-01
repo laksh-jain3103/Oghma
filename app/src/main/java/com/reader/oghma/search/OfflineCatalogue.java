@@ -33,12 +33,14 @@ public final class OfflineCatalogue {
     public static final String JEKYLL_PDF = COMMONS
             + "1/1c/Strange_case_of_Dr._Jekyll_and_Mr._Hyde_%28IA_strangecaseofdrj00stevrich%29.pdf";
 
+    public static final String ARCHIVE_PDF = archivePdf("cu31924105428902");
+
     private static final String[][] COMMONS_PDFS = {
             {COMMONS + "4/47/Alice%27s_adventures_in_Wonderland_%28IA_adventuresalices00carrrich%29.pdf",
-                    "Alice's Adventures in Wonderland", "Lewis Carroll"},
+                    "Alice's Adventures in Wonderland", "Lewis Carroll", "adventuresalices00carrrich"},
             {COMMONS + "6/6e/Frankenstein%3B_or%2C_The_modern_Prometheus_%28IA_cu31924105428902%29.pdf",
-                    "Frankenstein", "Mary Shelley"},
-            {JEKYLL_PDF, WIKISOURCE_TITLE, "Robert Louis Stevenson"},
+                    "Frankenstein", "Mary Shelley", "cu31924105428902"},
+            {JEKYLL_PDF, WIKISOURCE_TITLE, "Robert Louis Stevenson", "strangecaseofdrj00stevrich"},
             {COMMONS + "5/51/The_Wonderful_Wizard_of_Oz.pdf", "The Wonderful Wizard of Oz", "L. Frank Baum"}
     };
 
@@ -54,6 +56,59 @@ public final class OfflineCatalogue {
             addMatches(books, COMMONS_PDFS, UnifiedBookItem.Source.WIKIMEDIA_COMMONS, normalized);
         }
         return books;
+    }
+
+    public static List<UnifiedBookItem> downloadSources(UnifiedBookItem selected) {
+        List<UnifiedBookItem> sources = new ArrayList<>();
+        sources.add(selected);
+        if (selected.source == UnifiedBookItem.Source.WIKIMEDIA_COMMONS) {
+            for (String[] scan : COMMONS_PDFS) {
+                if (scan.length == 4 && scan[0].equals(selected.downloadUrl)) {
+                    UnifiedBookItem mirror = new UnifiedBookItem();
+                    mirror.source = UnifiedBookItem.Source.INTERNET_ARCHIVE;
+                    mirror.title = selected.title;
+                    mirror.author = selected.author;
+                    mirror.downloadFormat = "pdf";
+                    mirror.downloadUrl = archivePdf(scan[3]);
+                    mirror.mirroredCatalogueKey = selected.catalogueKey();
+                    sources.add(mirror);
+                    break;
+                }
+            }
+            return sources;
+        }
+
+        if (!"epub".equals(selected.downloadFormat) || selected.title == null || selected.author == null
+                || normalizedIdentity(selected.author).isEmpty()
+                || "unknownauthor".equals(normalizedIdentity(selected.author))) {
+            return sources;
+        }
+
+        String title = selected.title;
+        String author = selected.author;
+        if (selected.source == UnifiedBookItem.Source.GUTENBERG && selected.gutenbergId == 84) {
+            title = "Frankenstein";
+            author = "Mary Shelley";
+        }
+        String titleKey = normalizedIdentity(title);
+        String authorKey = normalizedIdentity(author);
+        for (UnifiedBookItem candidate : find(title)) {
+            if (candidate.source != selected.source
+                    && "epub".equals(candidate.downloadFormat)
+                    && titleKey.equals(normalizedIdentity(candidate.title))
+                    && authorKey.equals(normalizedIdentity(candidate.author))) {
+                sources.add(candidate);
+            }
+        }
+        return sources;
+    }
+
+    private static String archivePdf(String identifier) {
+        return "https://archive.org/download/" + identifier + "/" + identifier + ".pdf";
+    }
+
+    private static String normalizedIdentity(String value) {
+        return value.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
     }
 
     private static void addMatches(List<UnifiedBookItem> results, String[][] catalogue,

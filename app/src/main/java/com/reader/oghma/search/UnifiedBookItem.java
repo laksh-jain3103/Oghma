@@ -9,6 +9,7 @@ public class UnifiedBookItem {
         GUTENBERG("Project Gutenberg"),
         WIKISOURCE("Wikisource"),
         WIKIMEDIA_COMMONS("Wikimedia Commons"),
+        INTERNET_ARCHIVE("Internet Archive"),
         BUNDLED("Standard Ebooks"),
         GOOGLE_BOOKS("Google Books");
 
@@ -29,7 +30,10 @@ public class UnifiedBookItem {
     public String downloadFormat = "epub";
     public String assetPath;
 
+    String mirroredCatalogueKey;
+
     public String catalogueKey() {
+        if (mirroredCatalogueKey != null) return mirroredCatalogueKey;
         switch (source) {
             case GUTENBERG:
                 return "gutenberg:" + gutenbergId;
