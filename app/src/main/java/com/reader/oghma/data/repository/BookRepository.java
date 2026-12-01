@@ -97,6 +97,10 @@ public class BookRepository {
         });
     }
 
+    public boolean hasCatalogueBook(String key) {
+        return bookDao.hasCatalogueBook(key);
+    }
+
     public long insertBookSync(Book book) {
         long id = bookDao.insert(book);
         book.bookId = (int) id;

@@ -290,11 +290,9 @@ public class BookAdapter
         // Format
         // -----------------------------------------------------
 
-        holder.bookFormat.setText(
-                book.format != null
-                        ? book.format.toUpperCase()
-                        : "BOOK"
-        );
+        String format = book.format != null ? book.format.toUpperCase(java.util.Locale.ROOT) : "BOOK";
+        holder.bookFormat.setText(book.catalogueSource == null
+                ? format : format + " • " + book.catalogueSource);
 
 
         // -----------------------------------------------------

@@ -1,15 +1,21 @@
 package com.reader.oghma.search;
 
 import com.reader.oghma.api.model.GoogleBookItem;
-import com.reader.oghma.api.model.GutendexBook;
-import com.reader.oghma.api.model.ProjectGutenbergBook;
 
 import java.util.List;
 
 public class UnifiedBookItem {
     public enum Source {
-        GUTENBERG,
-        GOOGLE_BOOKS
+        GUTENBERG("Project Gutenberg"),
+        WIKISOURCE("Wikisource"),
+        BUNDLED("Standard Ebooks"),
+        GOOGLE_BOOKS("Google Books");
+
+        public final String label;
+
+        Source(String label) {
+            this.label = label;
+        }
     }
 
     public Source source;
@@ -19,10 +25,22 @@ public class UnifiedBookItem {
     public String coverUrl;
     public boolean isDownloadable;
     public String downloadUrl;
+    public String assetPath;
+
+    public String catalogueKey() {
+        switch (source) {
+            case GUTENBERG:
+                return "gutenberg:" + gutenbergId;
+            case WIKISOURCE:
+                return "wikisource:" + downloadUrl;
+            case BUNDLED:
+                return "bundled:" + assetPath;
+            default:
+                return null;
+        }
+    }
     public String previewUrl;
     public GoogleBookItem googleBookItem;
-    public GutendexBook gutendexBook;
-    public ProjectGutenbergBook projectGutenbergBook;
     public int gutenbergId;
     public List<String> categories;
 }

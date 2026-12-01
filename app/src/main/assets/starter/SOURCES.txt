@@ -1,0 +1,23 @@
+Oghma offline starter shelf
+
+The EPUBs are unmodified Standard Ebooks editions. The accompanying JPEG
+thumbnails are resized from the EPUB covers. Each EPUB includes the edition's
+credit and license information.
+
+Alice's Adventures in Wonderland
+https://standardebooks.org/ebooks/lewis-carroll/alices-adventures-in-wonderland/john-tenniel
+
+Frankenstein
+https://standardebooks.org/ebooks/mary-shelley/frankenstein
+
+Pride and Prejudice
+https://standardebooks.org/ebooks/jane-austen/pride-and-prejudice
+
+The Strange Case of Dr. Jekyll and Mr. Hyde
+https://standardebooks.org/ebooks/robert-louis-stevenson/the-strange-case-of-dr-jekyll-and-mr-hyde
+
+The Adventures of Sherlock Holmes
+https://standardebooks.org/ebooks/arthur-conan-doyle/the-adventures-of-sherlock-holmes
+
+Standard Ebooks copyright information
+https://standardebooks.org/about/copyright

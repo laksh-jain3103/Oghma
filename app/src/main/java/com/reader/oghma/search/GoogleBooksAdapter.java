@@ -16,6 +16,7 @@ import com.reader.oghma.util.TagChipHelper;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 public class GoogleBooksAdapter
         extends RecyclerView.Adapter<GoogleBooksAdapter.BookViewHolder> {
@@ -32,12 +33,15 @@ public class GoogleBooksAdapter
             new ArrayList<>();
 
     private final OnBookClickListener listener;
+    private final Consumer<String> openPreview;
     private OnTagClickListener tagClickListener;
 
     public GoogleBooksAdapter(
-            OnBookClickListener listener
+            OnBookClickListener listener,
+            Consumer<String> openPreview
     ) {
         this.listener = listener;
+        this.openPreview = openPreview;
     }
 
     public void setOnTagClickListener(OnTagClickListener listener) {
@@ -130,14 +134,16 @@ public class GoogleBooksAdapter
         // Source & Status
         // -----------------------------
 
-        if (book.source == UnifiedBookItem.Source.GUTENBERG && book.isDownloadable) {
-            holder.sourceStatus.setText("Project Gutenberg • EPUB download");
+        if (book.isDownloadable) {
+            String action = book.source == UnifiedBookItem.Source.BUNDLED
+                    ? "Add offline" : "Download EPUB";
+            holder.sourceStatus.setText(book.source.label + " • " + action);
             holder.sourceStatus.setTextColor(0xFF00C853);
         } else if (book.previewUrl != null && !book.previewUrl.isEmpty()) {
             holder.sourceStatus.setText("Google Books • Preview only");
             holder.sourceStatus.setTextColor(0xFFA6ADC8);
         } else {
-            holder.sourceStatus.setText("Metadata only");
+            holder.sourceStatus.setText("Google Books • Metadata only");
             holder.sourceStatus.setTextColor(0xFFA6ADC8);
         }
 
@@ -221,6 +227,10 @@ public class GoogleBooksAdapter
             holder.bookTagContainer.setVisibility(View.GONE);
         }
 
+        boolean showPreview = book.isDownloadable && book.previewUrl != null && !book.previewUrl.isEmpty();
+        holder.previewButton.setVisibility(showPreview ? View.VISIBLE : View.GONE);
+        holder.previewButton.setOnClickListener(showPreview ? view -> openPreview.accept(book.previewUrl) : null);
+
         holder.itemView.setOnClickListener(
                 v -> {
 
@@ -249,6 +259,7 @@ public class GoogleBooksAdapter
         final TextView publishedDate;
         final LinearLayout bookTagContainer;
         final TextView sourceStatus;
+        final View previewButton;
 
         BookViewHolder(
                 @NonNull View itemView
@@ -281,6 +292,7 @@ public class GoogleBooksAdapter
                             R.id.bookTagContainer
                     );
 
+            previewButton = itemView.findViewById(R.id.googlePreviewButton);
             sourceStatus =
                     itemView.findViewById(
                             R.id.bookSourceStatus
