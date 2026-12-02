@@ -186,6 +186,7 @@ public final class ProjectGutenbergParser {
         String entryId = textOf(firstDirectChild(entry, "id"));
         book.id = extractBookId(entryId);
         book.publishedDate = textOf(firstDirectChild(entry, "published"));
+        book.language = textOf(firstDirectChild(entry, "language"));
 
         List<Element> authors = directChildren(entry, "author");
         for (Element authorElement : authors) {

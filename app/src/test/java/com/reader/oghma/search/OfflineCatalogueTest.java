@@ -66,4 +66,36 @@ public class OfflineCatalogueTest {
         gutenberg.author = "Another Author";
         assertEquals(1, OfflineCatalogue.downloadSources(gutenberg).size());
     }
+
+    @Test
+    public void supportsSpellingAliasAndLabelsTheGermanOriginal() {
+        assertEquals("The Picture of Dorian Gray",
+                OfflineCatalogue.find("The Picture of Dorian Grey").get(0).title);
+        UnifiedBookItem kafka = OfflineCatalogue.find("The Metamorphosis").get(0);
+        assertEquals("de", kafka.language);
+        assertEquals("de", HttpUrl.get(kafka.downloadUrl).queryParameter("lang"));
+    }
+
+    @Test
+    public void independentlyDiscoveredEditionsAreAlternativesOnlyForTheSameBookAndFormat() {
+        UnifiedBookItem book = new UnifiedBookItem();
+        book.source = UnifiedBookItem.Source.GUTENBERG;
+        book.title = "A previously unknown book";
+        book.author = "Example Author";
+        book.language = "en";
+
+        UnifiedBookItem archive = new UnifiedBookItem();
+        archive.source = UnifiedBookItem.Source.INTERNET_ARCHIVE;
+        archive.isDownloadable = true;
+        archive.title = book.title;
+        archive.author = book.author;
+        archive.language = "eng";
+
+        assertEquals(List.of(book, archive), OfflineCatalogue.downloadSources(book, List.of(archive)));
+        archive.language = "de";
+        assertEquals(List.of(book), OfflineCatalogue.downloadSources(book, List.of(archive)));
+        archive.language = "en";
+        archive.downloadFormat = "pdf";
+        assertEquals(List.of(book), OfflineCatalogue.downloadSources(book, List.of(archive)));
+    }
 }

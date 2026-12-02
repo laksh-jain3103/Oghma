@@ -35,8 +35,12 @@ public final class WikimediaClient {
     }
 
     public static String exportUrl(String page) {
+        return exportUrl("en", page);
+    }
+
+    public static String exportUrl(String language, String page) {
         return HttpUrl.get("https://ws-export.wmcloud.org/").newBuilder()
-                .addQueryParameter("lang", "en")
+                .addQueryParameter("lang", language)
                 .addQueryParameter("page", page)
                 .addQueryParameter("format", "epub-3")
                 .addQueryParameter("images", "false")

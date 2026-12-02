@@ -55,6 +55,8 @@ import com.reader.oghma.search.GoogleBooksAdapter;
 import com.reader.oghma.search.OfflineCatalogue;
 import com.reader.oghma.search.UnifiedBookItem;
 import com.reader.oghma.api.GutendexClient;
+import com.reader.oghma.api.InternetArchiveCatalogue;
+import com.google.gson.JsonObject;
 import com.reader.oghma.api.model.GutendexResponse;
 import com.reader.oghma.api.model.GutendexBook;
 import com.reader.oghma.api.ProjectGutenbergClient;
@@ -200,6 +202,8 @@ public class LibraryFragment extends Fragment {
     private String searchQuery = "";
 
     private int searchRequestId = 0;
+    private final List<Call<JsonObject>> archiveSearchCalls = new ArrayList<>();
+    private List<UnifiedBookItem> catalogueResults = java.util.Collections.emptyList();
 
     private int sortMode = 0;
 
@@ -236,9 +240,9 @@ public class LibraryFragment extends Fragment {
 
     private final ExecutorService searchExecutor = Executors.newFixedThreadPool(2);
 
-    private static final int MAX_GUTENDEX_RETRIES = 3;
-    private static final int MAX_OPDS_SEARCH_RETRIES = 2;
-    private static final int MAX_OPDS_DETAIL_RETRIES = 2;
+    private static final int MAX_GUTENDEX_RETRIES = 1;
+    private static final int MAX_OPDS_SEARCH_RETRIES = 1;
+    private static final int MAX_OPDS_DETAIL_RETRIES = 1;
     private static final int MAX_OPDS_DETAIL_BOOKS = 20;
 
 
@@ -268,6 +272,7 @@ public class LibraryFragment extends Fragment {
             currentSavedPage = libraryPager.getCurrentItem();
         }
         searchRequestId++;
+        clearArchiveSearch();
         catalogueCheckId++;
         for (okhttp3.Call check : catalogueChecks) {
             check.cancel();
@@ -2644,6 +2649,7 @@ public class LibraryFragment extends Fragment {
 
     private void showStarterShelf() {
         searchRequestId++;
+        clearArchiveSearch();
         googleBooksSearchInput.setText("");
         googleBooksAdapter.setBooks(OfflineCatalogue.find(""));
         googleBooksRecyclerView.scrollToPosition(0);
@@ -2773,13 +2779,15 @@ public class LibraryFragment extends Fragment {
         }
     }
 
-    private void searchGoogleBooks(String query) {
+    private void searchGoogleBooks(String input) {
+        String query = OfflineCatalogue.searchQuery(input);
         if (getView() == null || googleBooksProgress == null || googleBooksEmptyText == null) {
             return;
         }
 
         refreshCatalogueStatusIfStale();
         final int requestId = ++searchRequestId;
+        clearArchiveSearch();
         starterShelfHeading.setVisibility(View.GONE);
         googleBooksRecyclerView.scrollToPosition(0);
 
@@ -2787,14 +2795,17 @@ public class LibraryFragment extends Fragment {
         List<GoogleBookItem> googleBooksList = new ArrayList<>();
         List<GutendexBook> gutendexBooksList = new ArrayList<>();
         List<ProjectGutenbergBook> projectGutenbergBooksList = new ArrayList<>();
-        final int[] sourcesPending = {3};
+        final int[] sourcesPending = {4};
+        final boolean[] searchWindowExpired = {false};
+        List<UnifiedBookItem> archiveMatches = new ArrayList<>();
 
         Runnable renderResults = () -> {
             if (requestId != searchRequestId || getView() == null || !isAdded()) {
                 return;
             }
-            processCombinedResults(offlineMatches, googleBooksList, gutendexBooksList,
-                    projectGutenbergBooksList, sourcesPending[0] > 0);
+            processCombinedResults(offlineMatches, archiveMatches, googleBooksList, gutendexBooksList,
+                    projectGutenbergBooksList, !searchWindowExpired[0] && sourcesPending[0] > 0,
+                    searchWindowExpired[0] && sourcesPending[0] > 0);
         };
         Runnable sourceFinished = () -> {
             sourcesPending[0]--;
@@ -2802,9 +2813,74 @@ public class LibraryFragment extends Fragment {
         };
 
         renderResults.run();
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            if (sourcesPending[0] > 0) {
+                searchWindowExpired[0] = true;
+                renderResults.run();
+            }
+        }, 24_000);
+        fetchInternetArchive(query, requestId, archiveMatches, renderResults, sourceFinished);
         fetchGoogleBooksPages(query, 0, 40, googleBooksList, requestId, sourceFinished);
-        fetchGutendexPages(query, 1, 3, gutendexBooksList, requestId, sourceFinished);
-        fetchProjectGutenbergBooks(query, projectGutenbergBooksList, requestId, sourceFinished);
+        fetchGutendexPages(query, 1, 3, gutendexBooksList, requestId, renderResults, sourceFinished);
+        fetchProjectGutenbergBooks(query, projectGutenbergBooksList, requestId, renderResults, sourceFinished);
+    }
+
+    private void clearArchiveSearch() {
+        for (Call<JsonObject> call : archiveSearchCalls) call.cancel();
+        archiveSearchCalls.clear();
+        catalogueResults = java.util.Collections.emptyList();
+    }
+
+    private void fetchInternetArchive(String query, int requestId, List<UnifiedBookItem> results,
+                                      Runnable onProgress, Runnable onComplete) {
+        enqueueArchive(InternetArchiveCatalogue.search(query), requestId, response -> {
+            List<String> identifiers = InternetArchiveCatalogue.identifiers(response, query);
+            if (identifiers.isEmpty()) {
+                onComplete.run();
+                return;
+            }
+            int[] remaining = {identifiers.size()};
+            java.util.Map<String, List<UnifiedBookItem>> editionsById = new java.util.HashMap<>();
+            for (String identifier : identifiers) {
+                enqueueArchive(InternetArchiveCatalogue.metadata(identifier), requestId, metadata -> {
+                    List<UnifiedBookItem> editions = InternetArchiveCatalogue.downloadableEditions(metadata, identifier);
+                    if (!editions.isEmpty()) {
+                        editionsById.put(identifier, editions);
+                        results.clear();
+                        for (String id : identifiers) {
+                            List<UnifiedBookItem> discovered = editionsById.get(id);
+                            if (discovered != null) results.addAll(discovered);
+                        }
+                        onProgress.run();
+                    }
+                    if (--remaining[0] == 0) onComplete.run();
+                });
+            }
+        });
+    }
+
+    private void enqueueArchive(Call<JsonObject> call, int requestId,
+                                java.util.function.Consumer<JsonObject> onResult) {
+        archiveSearchCalls.add(call);
+        call.enqueue(new Callback<JsonObject>() {
+            @Override
+            public void onResponse(@NonNull Call<JsonObject> request, @NonNull Response<JsonObject> response) {
+                if (response.errorBody() != null) response.errorBody().close();
+                finish(request, response.body());
+            }
+
+            @Override
+            public void onFailure(@NonNull Call<JsonObject> request, @NonNull Throwable exception) {
+                finish(request, null);
+            }
+
+            private void finish(Call<JsonObject> request, JsonObject response) {
+                archiveSearchCalls.remove(request);
+                if (isAdded() && requestId == searchRequestId && !request.isCanceled()) {
+                    onResult.accept(response == null ? new JsonObject() : response);
+                }
+            }
+        });
     }
 
     private void fetchGoogleBooksPages(
@@ -3213,11 +3289,12 @@ public class LibraryFragment extends Fragment {
             int maxPages,
             List<GutendexBook> accumulated,
             int requestId,
+            Runnable onProgress,
             Runnable onComplete
     ) {
         fetchGutendexPageAttempt(
                 query, page, maxPages, accumulated, requestId,
-                onComplete, 0
+                onProgress, onComplete, 0
         );
     }
 
@@ -3227,6 +3304,7 @@ public class LibraryFragment extends Fragment {
             int maxPages,
             List<GutendexBook> accumulated,
             int requestId,
+            Runnable onProgress,
             Runnable onComplete,
             int retryAttempt
     ) {
@@ -3264,7 +3342,7 @@ public class LibraryFragment extends Fragment {
                                     && retryAttempt < MAX_GUTENDEX_RETRIES) {
                                 scheduleGutendexRetry(
                                         query, page, maxPages, accumulated, requestId,
-                                        onComplete, retryAttempt + 1,
+                                        onProgress, onComplete, retryAttempt + 1,
                                         "HTTP " + response.code()
                                 );
                             } else {
@@ -3276,6 +3354,7 @@ public class LibraryFragment extends Fragment {
                         GutendexResponse body = response.body();
                         if (body.results != null) {
                             accumulated.addAll(body.results);
+                            onProgress.run();
                         }
 
                         if (body.next != null
@@ -3284,7 +3363,7 @@ public class LibraryFragment extends Fragment {
                                 && !body.results.isEmpty()) {
                             fetchGutendexPages(
                                     query, page + 1, maxPages, accumulated, requestId,
-                                    onComplete
+                                    onProgress, onComplete
                             );
                         } else {
                             onComplete.run();
@@ -3301,7 +3380,7 @@ public class LibraryFragment extends Fragment {
                                 && retryAttempt < MAX_GUTENDEX_RETRIES) {
                             scheduleGutendexRetry(
                                     query, page, maxPages, accumulated, requestId,
-                                    onComplete, retryAttempt + 1,
+                                    onProgress, onComplete, retryAttempt + 1,
                                     t.getClass().getSimpleName()
                             );
                         } else {
@@ -3317,6 +3396,7 @@ public class LibraryFragment extends Fragment {
             int maxPages,
             List<GutendexBook> accumulated,
             int requestId,
+            Runnable onProgress,
             Runnable onComplete,
             int nextAttempt,
             String reason
@@ -3331,7 +3411,7 @@ public class LibraryFragment extends Fragment {
 
                     fetchGutendexPageAttempt(
                             query, page, maxPages, accumulated, requestId,
-                            onComplete, nextAttempt
+                            onProgress, onComplete, nextAttempt
                     );
                 },
                 delayMs
@@ -3348,10 +3428,11 @@ public class LibraryFragment extends Fragment {
             String query,
             List<ProjectGutenbergBook> accumulated,
             int requestId,
+            Runnable onProgress,
             Runnable onComplete
     ) {
         fetchProjectGutenbergSearchAttempt(
-                query, accumulated, requestId, onComplete, 0
+                query, accumulated, requestId, onProgress, onComplete, 0
         );
     }
 
@@ -3359,6 +3440,7 @@ public class LibraryFragment extends Fragment {
             String query,
             List<ProjectGutenbergBook> accumulated,
             int requestId,
+            Runnable onProgress,
             Runnable onComplete,
             int retryAttempt
     ) {
@@ -3368,9 +3450,9 @@ public class LibraryFragment extends Fragment {
         }
 
         String opdsQuery = normalizeProjectGutenbergQuery(query);
-        ProjectGutenbergClient.getApi()
-                .searchBooks(opdsQuery)
-                .enqueue(new Callback<ResponseBody>() {
+        Call<ResponseBody> search = ProjectGutenbergClient.getApi().searchBooks(opdsQuery);
+        search.timeout().timeout(12, java.util.concurrent.TimeUnit.SECONDS);
+        search.enqueue(new Callback<ResponseBody>() {
                     @Override
                     public void onResponse(
                             @NonNull Call<ResponseBody> call,
@@ -3389,7 +3471,7 @@ public class LibraryFragment extends Fragment {
                                     && retryAttempt < MAX_OPDS_SEARCH_RETRIES) {
                                 scheduleProjectGutenbergSearchRetry(
                                         query, accumulated, requestId,
-                                        onComplete, retryAttempt + 1
+                                        onProgress, onComplete, retryAttempt + 1
                                 );
                             } else {
                                 Log.w(
@@ -3440,7 +3522,7 @@ public class LibraryFragment extends Fragment {
                                     );
                                     fetchProjectGutenbergBookDetails(
                                             candidates, 0, accumulated, requestId,
-                                            onComplete, 0
+                                            onProgress, onComplete, 0
                                     );
                                 });
                             });
@@ -3461,7 +3543,7 @@ public class LibraryFragment extends Fragment {
                                 && retryAttempt < MAX_OPDS_SEARCH_RETRIES) {
                             scheduleProjectGutenbergSearchRetry(
                                     query, accumulated, requestId,
-                                    onComplete, retryAttempt + 1
+                                    onProgress, onComplete, retryAttempt + 1
                             );
                         } else {
                             Log.w(
@@ -3479,6 +3561,7 @@ public class LibraryFragment extends Fragment {
             String query,
             List<ProjectGutenbergBook> accumulated,
             int requestId,
+            Runnable onProgress,
             Runnable onComplete,
             int nextAttempt
     ) {
@@ -3491,7 +3574,7 @@ public class LibraryFragment extends Fragment {
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
                 () -> fetchProjectGutenbergSearchAttempt(
                         query, accumulated, requestId,
-                        onComplete, nextAttempt
+                        onProgress, onComplete, nextAttempt
                 ),
                 delayMs
         );
@@ -3507,6 +3590,7 @@ public class LibraryFragment extends Fragment {
             int index,
             List<ProjectGutenbergBook> accumulated,
             int requestId,
+            Runnable onProgress,
             Runnable onComplete,
             int retryAttempt
     ) {
@@ -3524,15 +3608,15 @@ public class LibraryFragment extends Fragment {
                 || candidate.bookPageUrl == null || candidate.bookPageUrl.trim().isEmpty()) {
             fetchProjectGutenbergBookDetails(
                     candidates, index + 1, accumulated, requestId,
-                    onComplete, 0
+                    onProgress, onComplete, 0
             );
             return;
         }
 
         String detailUrl = candidate.bookPageUrl + ".opds";
-        ProjectGutenbergClient.getApi()
-                .getBookDetail(detailUrl)
-                .enqueue(new Callback<ResponseBody>() {
+        Call<ResponseBody> detailRequest = ProjectGutenbergClient.getApi().getBookDetail(detailUrl);
+        detailRequest.timeout().timeout(12, java.util.concurrent.TimeUnit.SECONDS);
+        detailRequest.enqueue(new Callback<ResponseBody>() {
                     @Override
                     public void onResponse(
                             @NonNull Call<ResponseBody> call,
@@ -3551,7 +3635,7 @@ public class LibraryFragment extends Fragment {
                                     && retryAttempt < MAX_OPDS_DETAIL_RETRIES) {
                                 scheduleProjectGutenbergDetailRetry(
                                         candidates, index, accumulated, requestId,
-                                        onComplete, retryAttempt + 1
+                                        onProgress, onComplete, retryAttempt + 1
                                 );
                             } else {
                                 Log.w(
@@ -3561,7 +3645,7 @@ public class LibraryFragment extends Fragment {
                                 );
                                 fetchProjectGutenbergBookDetails(
                                         candidates, index + 1, accumulated, requestId,
-                                        onComplete, 0
+                                        onProgress, onComplete, 0
                                 );
                             }
                             return;
@@ -3596,6 +3680,7 @@ public class LibraryFragment extends Fragment {
                                             && parsedDetail.epubUrl != null
                                             && !parsedDetail.epubUrl.trim().isEmpty()) {
                                         accumulated.add(parsedDetail);
+                                        onProgress.run();
                                         Log.d(
                                                 "ProjectGutenbergSearch",
                                                 "Verified EPUB metadata for Gutenberg ID "
@@ -3605,7 +3690,7 @@ public class LibraryFragment extends Fragment {
 
                                     fetchProjectGutenbergBookDetails(
                                             candidates, index + 1, accumulated, requestId,
-                                            onComplete, 0
+                                            onProgress, onComplete, 0
                                     );
                                 });
                             });
@@ -3614,7 +3699,7 @@ public class LibraryFragment extends Fragment {
                             Log.w("ProjectGutenbergSearch", "Search executor is shutting down", e);
                             fetchProjectGutenbergBookDetails(
                                     candidates, index + 1, accumulated, requestId,
-                                    onComplete, 0
+                                    onProgress, onComplete, 0
                             );
                         }
                     }
@@ -3628,7 +3713,7 @@ public class LibraryFragment extends Fragment {
                                 && retryAttempt < MAX_OPDS_DETAIL_RETRIES) {
                             scheduleProjectGutenbergDetailRetry(
                                     candidates, index, accumulated, requestId,
-                                    onComplete, retryAttempt + 1
+                                    onProgress, onComplete, retryAttempt + 1
                             );
                         } else {
                             Log.w(
@@ -3638,7 +3723,7 @@ public class LibraryFragment extends Fragment {
                             );
                             fetchProjectGutenbergBookDetails(
                                     candidates, index + 1, accumulated, requestId,
-                                    onComplete, 0
+                                    onProgress, onComplete, 0
                             );
                         }
                     }
@@ -3650,6 +3735,7 @@ public class LibraryFragment extends Fragment {
             int index,
             List<ProjectGutenbergBook> accumulated,
             int requestId,
+            Runnable onProgress,
             Runnable onComplete,
             int nextAttempt
     ) {
@@ -3657,7 +3743,7 @@ public class LibraryFragment extends Fragment {
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
                 () -> fetchProjectGutenbergBookDetails(
                         candidates, index, accumulated, requestId,
-                        onComplete, nextAttempt
+                        onProgress, onComplete, nextAttempt
                 ),
                 delayMs
         );
@@ -3694,12 +3780,15 @@ public class LibraryFragment extends Fragment {
 
     private void processCombinedResults(
             List<UnifiedBookItem> offlineMatches,
+            List<UnifiedBookItem> archiveMatches,
             List<GoogleBookItem> googleItems,
             List<GutendexBook> gutendexItems,
             List<ProjectGutenbergBook> projectGutenbergItems,
-            boolean searching
+            boolean searching,
+            boolean someSourcesStillPending
     ) {
         List<UnifiedBookItem> unifiedList = new ArrayList<>(offlineMatches);
+        unifiedList.addAll(archiveMatches);
 
         // Add Gutenberg editions first because these have the actual EPUB files.
         if (gutendexItems != null) {
@@ -3736,6 +3825,7 @@ public class LibraryFragment extends Fragment {
                 item.isDownloadable = true;
                 item.downloadUrl = epubUrl;
                 item.gutenbergId = gBook.id;
+                if (gBook.languages != null && gBook.languages.size() == 1) item.language = gBook.languages.get(0);
                 item.categories = new ArrayList<>();
                 if (gBook.subjects != null) item.categories.addAll(gBook.subjects);
                 if (gBook.bookshelves != null) item.categories.addAll(gBook.bookshelves);
@@ -3786,6 +3876,7 @@ public class LibraryFragment extends Fragment {
                 item.isDownloadable = true;
                 item.downloadUrl = pgBook.epubUrl;
                 item.gutenbergId = pgBook.id;
+                item.language = pgBook.language;
                 unifiedList.add(item);
             }
         }
@@ -3858,6 +3949,7 @@ public class LibraryFragment extends Fragment {
         }
 
         if (getView() != null && googleBooksAdapter != null) {
+            catalogueResults = unifiedList;
             googleBooksAdapter.setBooks(unifiedList);
             if (savedFindMoreScrollState != null && googleBooksRecyclerView != null && googleBooksRecyclerView.getLayoutManager() != null) {
                 googleBooksRecyclerView.getLayoutManager().onRestoreInstanceState(savedFindMoreScrollState);
@@ -3868,7 +3960,9 @@ public class LibraryFragment extends Fragment {
         boolean waitingForResults = searching && unifiedList.isEmpty();
         googleBooksProgress.setVisibility(waitingForResults ? View.VISIBLE : View.GONE);
         googleBooksEmptyText.setVisibility(!searching && unifiedList.isEmpty() ? View.VISIBLE : View.GONE);
-        googleBooksEmptyText.setText("No books or previews found");
+        googleBooksEmptyText.setText(someSourcesStillPending
+                ? "Some sources are taking longer. No books found yet."
+                : "No books or previews found");
     }
 
     private UnifiedBookItem findGutenbergBookById(
@@ -3946,23 +4040,52 @@ public class LibraryFragment extends Fragment {
             return;
         }
 
-        List<UnifiedBookItem> sources = OfflineCatalogue.downloadSources(book);
+        List<UnifiedBookItem> sources = OfflineCatalogue.downloadSources(book, catalogueResults);
         if (book.source == UnifiedBookItem.Source.GUTENBERG
                 && catalogueStates.get(CatalogueStatus.Endpoint.GUTENBERG_EPUB) == CatalogueStatus.State.MAINTENANCE
-                && sources.size() > 1 && sources.get(1).assetPath != null) {
+                && sources.size() > 1) {
             java.util.Collections.swap(sources, 0, 1);
-            Toast.makeText(requireContext(), "Gutenberg is under maintenance. Using the bundled edition.",
-                    Toast.LENGTH_SHORT).show();
+            Toast.makeText(requireContext(), "Gutenberg is under maintenance. Trying "
+                    + sources.get(0).source.label + "…", Toast.LENGTH_SHORT).show();
         }
-        tryCatalogueSources(requireContext().getApplicationContext(), bookIngestor,
-                sources.iterator(), key, null);
+        Context context = requireContext().getApplicationContext();
+        BookIngestor ingestor = bookIngestor;
+        int requestId = searchRequestId;
+        java.util.function.Consumer<String> reportFailure = failure -> finishCatalogueImport(key, failure, true);
+        java.util.function.Consumer<String> checkLateResults = failure -> {
+            boolean archiveAlreadyTried = sources.stream()
+                    .anyMatch(source -> source.source == UnifiedBookItem.Source.INTERNET_ARCHIVE);
+            if (archiveAlreadyTried || requestId != searchRequestId || getView() == null) {
+                reportFailure.accept(failure);
+                return;
+            }
+
+            Runnable checkArchive = () -> {
+                if (requestId != searchRequestId || getView() == null) {
+                    reportFailure.accept(failure);
+                    return;
+                }
+                List<UnifiedBookItem> matches = OfflineCatalogue.downloadSources(book, catalogueResults);
+                matches.removeIf(source -> source.source != UnifiedBookItem.Source.INTERNET_ARCHIVE);
+                tryCatalogueSources(context, ingestor, matches.iterator(), key, failure, reportFailure);
+            };
+            if (archiveSearchCalls.isEmpty()) {
+                checkArchive.run();
+            } else {
+                Toast.makeText(context, "Checking Internet Archive for a matching edition…",
+                        Toast.LENGTH_SHORT).show();
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(checkArchive, 6_000);
+            }
+        };
+        tryCatalogueSources(context, ingestor, sources.iterator(), key, null, checkLateResults);
     }
 
     private void tryCatalogueSources(Context context, BookIngestor ingestor,
                                      java.util.Iterator<UnifiedBookItem> sources, String key,
-                                     String previousFailure) {
+                                     String previousFailure,
+                                     java.util.function.Consumer<String> onExhausted) {
         if (!sources.hasNext()) {
-            finishCatalogueImport(key, previousFailure, true);
+            onExhausted.accept(previousFailure);
             return;
         }
 
@@ -3971,7 +4094,7 @@ public class LibraryFragment extends Fragment {
         String formatLabel = format.toUpperCase(Locale.ROOT);
         java.util.function.Consumer<String> tryNext = failure ->
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
-                        tryCatalogueSources(context, ingestor, sources, key, failure));
+                        tryCatalogueSources(context, ingestor, sources, key, failure, onExhausted));
         Runnable invalidBook = () -> tryNext.accept(book.source.label
                 + " did not return a readable " + formatLabel + ".");
         if (isAdded() && getView() != null && previousFailure != null) {

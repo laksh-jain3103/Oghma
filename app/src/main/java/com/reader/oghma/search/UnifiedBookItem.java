@@ -24,6 +24,7 @@ public class UnifiedBookItem {
     public String title;
     public String author;
     public String publishedDate;
+    public String language;
     public String coverUrl;
     public boolean isDownloadable;
     public String downloadUrl;
@@ -39,6 +40,8 @@ public class UnifiedBookItem {
                 return "gutenberg:" + gutenbergId;
             case WIKISOURCE:
                 return "wikisource:" + downloadUrl;
+            case INTERNET_ARCHIVE:
+                return "internet-archive:" + downloadUrl;
             case WIKIMEDIA_COMMONS:
                 return "wikimedia-commons:" + downloadUrl;
             case BUNDLED:

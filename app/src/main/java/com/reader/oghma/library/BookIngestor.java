@@ -711,12 +711,12 @@ public class BookIngestor {
                 new EpubReaderBridge.DetailsCallback() {
                     @Override
                     public void onSuccess(File generatedCover, String parsedTitle, String parsedAuthor, String parsedIdentifier) {
-                        // Many downloaded EPUBs carry a junk title ("Unknown", "book1", the
-                        // file name again). Only trust it when it is not obviously junk.
-                        if (isUsableTitle(parsedTitle)) {
+                        // Catalogue editions already have a title from the selected listing.
+                        if (onComplete == null && isUsableTitle(parsedTitle)) {
                             book.title = parsedTitle.trim();
                         }
-                        if (isUsableAuthor(parsedAuthor)) {
+                        if ((onComplete == null || AuthorUtils.isUnknownOrEmpty(book.author))
+                                && isUsableAuthor(parsedAuthor)) {
                             book.author = AuthorUtils.cleanAuthor(AuthorUtils.fromLastFirst(parsedAuthor));
                         }
                         if (generatedCover != null && generatedCover.exists()) {

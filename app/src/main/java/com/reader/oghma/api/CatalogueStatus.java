@@ -26,6 +26,7 @@ public final class CatalogueStatus {
                 "https://www.gutenberg.org/ebooks/11.epub3.images", true),
         WIKISOURCE("Wikisource EPUBs", WikimediaClient.exportUrl(OfflineCatalogue.WIKISOURCE_TITLE), true),
         COMMONS_PDF("Wikimedia Commons PDFs", OfflineCatalogue.JEKYLL_PDF, false),
+        ARCHIVE_SEARCH("Internet Archive search", InternetArchiveCatalogue.searchUrl("Dracula").toString(), false),
         ARCHIVE_PDF("Internet Archive PDFs", OfflineCatalogue.ARCHIVE_PDF, false);
 
         public final String label;
@@ -113,6 +114,9 @@ public final class CatalogueStatus {
         if (endpoint.epub) {
             return prefix.length >= 4 && prefix[0] == 'P' && prefix[1] == 'K'
                     && prefix[2] == 3 && prefix[3] == 4;
+        }
+        if (endpoint == Endpoint.ARCHIVE_SEARCH) {
+            return text.startsWith("{") && text.contains("\"response\"") && text.contains("\"docs\"");
         }
         if (endpoint == Endpoint.GUTENDEX) {
             return text.startsWith("{") && text.contains("\"results\"");
