@@ -39,7 +39,9 @@ import com.google.android.material.floatingactionbutton.FloatingActionButton;
 import androidx.activity.OnBackPressedCallback;
 import com.reader.oghma.BuildConfig;
 import com.reader.oghma.R;
+import com.reader.oghma.api.CatalogueStatus;
 import com.reader.oghma.api.GoogleBooksClient;
+import com.reader.oghma.api.WikimediaClient;
 import com.reader.oghma.api.model.GoogleBooksResponse;
 import com.reader.oghma.api.model.GoogleBookItem;
 import com.reader.oghma.data.entity.Book;
@@ -50,8 +52,12 @@ import com.reader.oghma.settings.SettingsFragment;
 import com.reader.oghma.data.entity.Progress;
 import com.reader.oghma.data.repository.ProgressRepository;
 import com.reader.oghma.search.GoogleBooksAdapter;
+import com.reader.oghma.search.OfflineCatalogue;
+import com.reader.oghma.search.SavedCatalogue;
 import com.reader.oghma.search.UnifiedBookItem;
 import com.reader.oghma.api.GutendexClient;
+import com.reader.oghma.api.InternetArchiveCatalogue;
+import com.google.gson.JsonObject;
 import com.reader.oghma.api.model.GutendexResponse;
 import com.reader.oghma.api.model.GutendexBook;
 import com.reader.oghma.api.ProjectGutenbergClient;
@@ -66,6 +72,9 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.EnumMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -153,8 +162,17 @@ public class LibraryFragment extends Fragment {
     private RecyclerView googleBooksRecyclerView;
 
     private ProgressBar googleBooksProgress;
+    private TextView catalogueStatusMessage;
+    private View starterShelfHeading;
+    private AlertDialog catalogueStatusDialog;
+    private final Map<CatalogueStatus.Endpoint, CatalogueStatus.State> catalogueStates =
+            new EnumMap<>(CatalogueStatus.Endpoint.class);
+    private final List<okhttp3.Call> catalogueChecks = new ArrayList<>();
+    private final Set<String> catalogueImports = new HashSet<>();
+    private int catalogueCheckId;
+    private long catalogueCheckedAt;
 
-    private View googleBooksEmptyText;
+    private TextView googleBooksEmptyText;
 
     private GoogleBooksAdapter googleBooksAdapter;
 
@@ -185,6 +203,8 @@ public class LibraryFragment extends Fragment {
     private String searchQuery = "";
 
     private int searchRequestId = 0;
+    private final List<Call<JsonObject>> archiveSearchCalls = new ArrayList<>();
+    private List<UnifiedBookItem> catalogueResults = java.util.Collections.emptyList();
 
     private int sortMode = 0;
 
@@ -221,9 +241,9 @@ public class LibraryFragment extends Fragment {
 
     private final ExecutorService searchExecutor = Executors.newFixedThreadPool(2);
 
-    private static final int MAX_GUTENDEX_RETRIES = 3;
-    private static final int MAX_OPDS_SEARCH_RETRIES = 2;
-    private static final int MAX_OPDS_DETAIL_RETRIES = 2;
+    private static final int MAX_GUTENDEX_RETRIES = 1;
+    private static final int MAX_OPDS_SEARCH_RETRIES = 1;
+    private static final int MAX_OPDS_DETAIL_RETRIES = 1;
     private static final int MAX_OPDS_DETAIL_BOOKS = 20;
 
 
@@ -253,6 +273,17 @@ public class LibraryFragment extends Fragment {
             currentSavedPage = libraryPager.getCurrentItem();
         }
         searchRequestId++;
+        clearArchiveSearch();
+        catalogueCheckId++;
+        for (okhttp3.Call check : catalogueChecks) {
+            check.cancel();
+        }
+        catalogueChecks.clear();
+        catalogueCheckedAt = 0;
+        if (catalogueStatusDialog != null) {
+            catalogueStatusDialog.dismiss();
+        }
+        catalogueStatusMessage = null;
         super.onDestroyView();
     }
 
@@ -582,17 +613,26 @@ public class LibraryFragment extends Fragment {
                         R.id.googleBooksEmptyText
                 );
 
+        catalogueStatusMessage = view.findViewById(R.id.catalogueStatusMessage);
+        starterShelfHeading = view.findViewById(R.id.starterShelfHeading);
+        view.findViewById(R.id.catalogueStatusButton).setOnClickListener(v -> {
+            refreshCatalogueStatusIfStale();
+            showCatalogueStatus();
+        });
+        view.findViewById(R.id.starterShelfButton).setOnClickListener(v -> showStarterShelf());
+
         googleBooksAdapter =
                 new GoogleBooksAdapter(
                         book -> {
-                            if (book.source == UnifiedBookItem.Source.GUTENBERG || book.isDownloadable) {
+                            if (book.isDownloadable) {
                                 downloadUnifiedBook(book);
                             } else if (book.previewUrl != null && !book.previewUrl.isEmpty()) {
                                 openGoogleBooksPreview(book.previewUrl);
                             } else {
                                 Toast.makeText(requireContext(), "This book is not available for download or preview.", Toast.LENGTH_SHORT).show();
                             }
-                        }
+                        },
+                        this::openGoogleBooksPreview
                 );
 
         googleBooksRecyclerView.setLayoutManager(
@@ -601,9 +641,9 @@ public class LibraryFragment extends Fragment {
                 )
         );
 
-        googleBooksRecyclerView.setAdapter(
-                googleBooksAdapter
-        );
+        googleBooksRecyclerView.setAdapter(googleBooksAdapter);
+        googleBooksAdapter.setBooks(OfflineCatalogue.find(""));
+        googleBooksEmptyText.setVisibility(View.GONE);
 
 
         // -----------------------------------------------------
@@ -2189,17 +2229,10 @@ public class LibraryFragment extends Fragment {
                                     .trim();
 
                     if (query.isEmpty()) {
-
-                        Toast.makeText(
-                                requireContext(),
-                                "Enter a book title or author",
-                                Toast.LENGTH_SHORT
-                        ).show();
-
-                        return;
+                        showStarterShelf();
+                    } else {
+                        searchGoogleBooks(query);
                     }
-
-                    searchGoogleBooks(query);
                 }
         );
     }
@@ -2464,6 +2497,8 @@ public class LibraryFragment extends Fragment {
                             applyNotesSearch();
                         } else if (position == PAGE_BOOKMARKS) {
                             applyBookmarksSearch();
+                        } else if (position == PAGE_FIND_MORE) {
+                            refreshCatalogueStatusIfStale();
                         }
                     }
 
@@ -2613,133 +2648,251 @@ public class LibraryFragment extends Fragment {
         }
     }
 
-    private void downloadUnifiedBook(UnifiedBookItem book) {
-        if (book == null || book.source != UnifiedBookItem.Source.GUTENBERG) {
-            if (book != null && book.previewUrl != null && !book.previewUrl.isEmpty()) {
-                openGoogleBooksPreview(book.previewUrl);
-            } else {
-                Toast.makeText(requireContext(), "This book is not available for EPUB download.", Toast.LENGTH_SHORT).show();
-            }
-            return;
-        }
-
-        String downloadUrl = book.downloadUrl;
-        if ((downloadUrl == null || downloadUrl.isEmpty())
-                && book.gutendexBook != null) {
-            downloadUrl = book.gutendexBook.getEpubDownloadUrl();
-        }
-        if ((downloadUrl == null || downloadUrl.isEmpty())
-                && book.projectGutenbergBook != null) {
-            downloadUrl = book.projectGutenbergBook.epubUrl;
-        }
-        if (downloadUrl == null || downloadUrl.isEmpty()) {
-            Toast.makeText(requireContext(), "No EPUB download is listed for this book.", Toast.LENGTH_SHORT).show();
-            return;
-        }
-
-        int gutenbergId = book.gutenbergId;
-        if (gutenbergId <= 0 && book.gutendexBook != null) {
-            gutenbergId = book.gutendexBook.id;
-        }
-        if (gutenbergId <= 0 && book.projectGutenbergBook != null) {
-            gutenbergId = book.projectGutenbergBook.id;
-        }
-        if (gutenbergId <= 0) {
-            Toast.makeText(requireContext(), "The Gutenberg book ID is missing.", Toast.LENGTH_SHORT).show();
-            return;
-        }
-
-        if (downloadUrl.startsWith("http://")) {
-            downloadUrl = downloadUrl.replaceFirst("http://", "https://");
-        }
-
-        String title = book.title != null && !book.title.trim().isEmpty()
-                ? book.title : "Unknown book";
-        String author = book.author != null && !book.author.trim().isEmpty()
-                ? book.author : "Unknown author";
-        String uniqueTitle = title + " - PG" + gutenbergId
-                + "-" + System.currentTimeMillis();
-        String fileName = createSafeBookFileName(uniqueTitle, ".epub");
-
-        downloadGutenbergEpub(downloadUrl, fileName, title, author, gutenbergId, book.categories);
+    private void showStarterShelf() {
+        searchRequestId++;
+        clearArchiveSearch();
+        googleBooksSearchInput.setText("");
+        googleBooksAdapter.setBooks(OfflineCatalogue.find(""));
+        googleBooksRecyclerView.scrollToPosition(0);
+        googleBooksProgress.setVisibility(View.GONE);
+        googleBooksEmptyText.setVisibility(View.GONE);
+        starterShelfHeading.setVisibility(View.VISIBLE);
     }
 
-    private void searchGoogleBooks(String query) {
+    private void refreshCatalogueStatusIfStale() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (catalogueCheckedAt == 0 || now - catalogueCheckedAt >= 60_000) {
+            refreshCatalogueStatus();
+        }
+    }
+
+    private void refreshCatalogueStatus() {
+        catalogueCheckedAt = android.os.SystemClock.elapsedRealtime();
+        int requestId = ++catalogueCheckId;
+        for (okhttp3.Call check : catalogueChecks) {
+            check.cancel();
+        }
+        catalogueChecks.clear();
+
+        for (CatalogueStatus.Endpoint endpoint : CatalogueStatus.Endpoint.values()) {
+            catalogueStates.put(endpoint, CatalogueStatus.State.CHECKING);
+            catalogueChecks.add(CatalogueStatus.check(endpoint, state ->
+                    new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                        if (requestId == catalogueCheckId && catalogueStatusMessage != null) {
+                            catalogueStates.put(endpoint, state);
+                            updateCatalogueStatus();
+                        }
+                    })));
+        }
+        updateCatalogueStatus();
+    }
+
+    private void showCatalogueStatus() {
+        if (!isAdded() || getView() == null) {
+            return;
+        }
+        CatalogueStatus.Endpoint[] endpoints = CatalogueStatus.Endpoint.values();
+        android.widget.ArrayAdapter<CharSequence> rows = new android.widget.ArrayAdapter<>(
+                requireContext(), android.R.layout.simple_list_item_1, catalogueStatusRows());
+        catalogueStatusDialog = new AlertDialog.Builder(requireContext())
+                .setTitle("Source status")
+                .setAdapter(rows, (dialog, index) -> openWebsite(endpoints[index].url))
+                .setNeutralButton("Check again", null)
+                .setPositiveButton("Close", null)
+                .create();
+        catalogueStatusDialog.setOnDismissListener(dialog -> catalogueStatusDialog = null);
+        catalogueStatusDialog.show();
+        catalogueStatusDialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                .setOnClickListener(view -> refreshCatalogueStatus());
+    }
+
+    private List<CharSequence> catalogueStatusRows() {
+        List<CharSequence> rows = new ArrayList<>();
+        for (CatalogueStatus.Endpoint endpoint : CatalogueStatus.Endpoint.values()) {
+            CatalogueStatus.State state = catalogueStates.getOrDefault(endpoint, CatalogueStatus.State.CHECKING);
+            int statusColor;
+            switch (state) {
+                case AVAILABLE:
+                    statusColor = R.color.catalogue_online;
+                    break;
+                case CHECKING:
+                    statusColor = R.color.catalogue_checking;
+                    break;
+                default:
+                    statusColor = R.color.catalogue_offline;
+                    break;
+            }
+            android.text.SpannableStringBuilder row =
+                    new android.text.SpannableStringBuilder(endpoint.label + " · ");
+            int statusStart = row.length();
+            row.append(state.label);
+            row.setSpan(new android.text.style.ForegroundColorSpan(requireContext().getColor(statusColor)),
+                    statusStart, row.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            row.append("\n");
+            int linkStart = row.length();
+            row.append("Check in browser");
+            row.setSpan(new android.text.style.ForegroundColorSpan(
+                            requireContext().getColor(R.color.catalogue_browser_link)),
+                    linkStart, row.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    private void updateCatalogueStatus() {
+        CatalogueStatus.State archive = catalogueStates.get(CatalogueStatus.Endpoint.GUTENBERG_EPUB);
+        CatalogueStatus.State catalogue = catalogueStates.get(CatalogueStatus.Endpoint.GUTENBERG_CATALOGUE);
+        CatalogueStatus.State gutendex = catalogueStates.get(CatalogueStatus.Endpoint.GUTENDEX);
+        String message = null;
+        if (archive == CatalogueStatus.State.MAINTENANCE) {
+            message = "Project Gutenberg is under maintenance right now. Try the offline starter shelf or Wikisource.";
+        } else if (catalogue == CatalogueStatus.State.MAINTENANCE) {
+            message = "Project Gutenberg’s catalog is under maintenance right now. Other sources may still work.";
+        } else if (gutendex == CatalogueStatus.State.MAINTENANCE) {
+            message = "Gutendex search is under maintenance right now. Other sources may still work.";
+        } else if (archive == CatalogueStatus.State.UNAVAILABLE
+                || archive == CatalogueStatus.State.UNREACHABLE) {
+            message = "Project Gutenberg downloads may be temporarily unavailable. See Source status for details.";
+        } else if (gutendex == CatalogueStatus.State.UNREACHABLE
+                || gutendex == CatalogueStatus.State.UNAVAILABLE) {
+            message = "Oghma couldn’t reach Gutendex search. See Source status for details.";
+        }
+        catalogueStatusMessage.setTextColor(requireContext().getColor(R.color.error));
+        catalogueStatusMessage.setText(message);
+        catalogueStatusMessage.setVisibility(message == null ? View.GONE : View.VISIBLE);
+
+        if (catalogueStatusDialog != null && catalogueStatusDialog.isShowing()) {
+            @SuppressWarnings("unchecked")
+            android.widget.ArrayAdapter<CharSequence> rows = (android.widget.ArrayAdapter<CharSequence>)
+                    catalogueStatusDialog.getListView().getAdapter();
+            rows.setNotifyOnChange(false);
+            rows.clear();
+            rows.addAll(catalogueStatusRows());
+            rows.notifyDataSetChanged();
+        }
+    }
+
+    private void openWebsite(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (android.content.ActivityNotFoundException exception) {
+            Toast.makeText(requireContext(), "No browser is available.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void searchGoogleBooks(String input) {
+        String query = OfflineCatalogue.searchQuery(input);
         if (getView() == null || googleBooksProgress == null || googleBooksEmptyText == null) {
             return;
         }
 
+        refreshCatalogueStatusIfStale();
         final int requestId = ++searchRequestId;
+        clearArchiveSearch();
+        starterShelfHeading.setVisibility(View.GONE);
+        googleBooksRecyclerView.scrollToPosition(0);
 
-        googleBooksProgress.setVisibility(View.VISIBLE);
-        googleBooksEmptyText.setVisibility(View.GONE);
-
+        List<UnifiedBookItem> offlineMatches = OfflineCatalogue.find(query);
         List<GoogleBookItem> googleBooksList = new ArrayList<>();
         List<GutendexBook> gutendexBooksList = new ArrayList<>();
         List<ProjectGutenbergBook> projectGutenbergBooksList = new ArrayList<>();
+        final int[] sourcesPending = {4};
+        final boolean[] searchWindowExpired = {false};
+        List<UnifiedBookItem> archiveMatches = new ArrayList<>();
+        SavedCatalogue savedCatalogue = new SavedCatalogue(requireContext());
+        List<UnifiedBookItem> savedMatches = savedCatalogue.find(query);
 
-        final boolean[] googleFinished = {false};
-        final boolean[] gutendexFinished = {false};
-        final boolean[] projectGutenbergFinished = {false};
-        final boolean[] gutendexAvailable = {false};
-        final boolean[] projectGutenbergAvailable = {false};
-        final boolean[] outageToastShown = {false};
-
-        // Render as soon as Google finishes, then refresh the same list whenever
-        // either Gutenberg catalogue responds. A slow catalogue must not block previews.
         Runnable renderResults = () -> {
-            if (requestId != searchRequestId || !googleFinished[0] || !isAdded()) {
+            if (requestId != searchRequestId || getView() == null || !isAdded()) {
                 return;
             }
-
-            if (getView() == null || googleBooksProgress == null) {
-                return;
+            List<UnifiedBookItem> archiveResults = new ArrayList<>(archiveMatches);
+            java.util.Set<String> known = new java.util.HashSet<>();
+            for (UnifiedBookItem item : archiveResults) known.add(item.catalogueKey());
+            for (UnifiedBookItem item : savedMatches) {
+                if (known.add(item.catalogueKey())) archiveResults.add(item);
             }
-
-            googleBooksProgress.setVisibility(View.GONE);
-            processCombinedResults(
-                    googleBooksList,
-                    gutendexBooksList,
-                    projectGutenbergBooksList
-            );
-
-            if (gutendexFinished[0]
-                    && projectGutenbergFinished[0]
-                    && !gutendexAvailable[0]
-                    && !projectGutenbergAvailable[0]
-                    && !outageToastShown[0]) {
-                outageToastShown[0] = true;
-                Toast.makeText(
-                        requireContext(),
-                        "The public-domain catalogue is temporarily unavailable. Google previews may still appear.",
-                        Toast.LENGTH_LONG
-                ).show();
-            }
+            processCombinedResults(offlineMatches, archiveResults, googleBooksList, gutendexBooksList,
+                    projectGutenbergBooksList, !searchWindowExpired[0] && sourcesPending[0] > 0,
+                    searchWindowExpired[0] && sourcesPending[0] > 0);
+        };
+        Runnable sourceFinished = () -> {
+            sourcesPending[0]--;
+            renderResults.run();
         };
 
-        // Google Books supplies broad discovery results and preview links.
-        fetchGoogleBooksPages(query, 0, 40, googleBooksList, requestId, () -> {
-            googleFinished[0] = true;
-            renderResults.run();
+        renderResults.run();
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            if (sourcesPending[0] > 0) {
+                searchWindowExpired[0] = true;
+                renderResults.run();
+            }
+        }, 24_000);
+        fetchInternetArchive(query, requestId, archiveMatches, renderResults, () -> {
+            savedCatalogue.save(query, archiveMatches);
+            sourceFinished.run();
         });
+        fetchGoogleBooksPages(query, 0, 40, googleBooksList, requestId, sourceFinished);
+        fetchGutendexPages(query, 1, 3, gutendexBooksList, requestId, renderResults, sourceFinished);
+        fetchProjectGutenbergBooks(query, projectGutenbergBooksList, requestId, renderResults, sourceFinished);
+    }
 
-        // Gutendex is retained as one catalogue provider.
-        fetchGutendexPages(
-                query, 1, 3, gutendexBooksList, requestId, gutendexAvailable,
-                () -> {
-                    gutendexFinished[0] = true;
-                    renderResults.run();
-                }
-        );
+    private void clearArchiveSearch() {
+        for (Call<JsonObject> call : archiveSearchCalls) call.cancel();
+        archiveSearchCalls.clear();
+        catalogueResults = java.util.Collections.emptyList();
+    }
 
-        // The official OPDS feed is an independent fallback. Request one page per search.
-        fetchProjectGutenbergBooks(
-                query, projectGutenbergBooksList, requestId, projectGutenbergAvailable,
-                () -> {
-                    projectGutenbergFinished[0] = true;
-                    renderResults.run();
+    private void fetchInternetArchive(String query, int requestId, List<UnifiedBookItem> results,
+                                      Runnable onProgress, Runnable onComplete) {
+        enqueueArchive(InternetArchiveCatalogue.search(query), requestId, response -> {
+            List<String> identifiers = InternetArchiveCatalogue.identifiers(response, query);
+            if (identifiers.isEmpty()) {
+                onComplete.run();
+                return;
+            }
+            int[] remaining = {identifiers.size()};
+            java.util.Map<String, List<UnifiedBookItem>> editionsById = new java.util.HashMap<>();
+            for (String identifier : identifiers) {
+                enqueueArchive(InternetArchiveCatalogue.metadata(identifier), requestId, metadata -> {
+                    List<UnifiedBookItem> editions = InternetArchiveCatalogue.downloadableEditions(metadata, identifier);
+                    if (!editions.isEmpty()) {
+                        editionsById.put(identifier, editions);
+                        results.clear();
+                        for (String id : identifiers) {
+                            List<UnifiedBookItem> discovered = editionsById.get(id);
+                            if (discovered != null) results.addAll(discovered);
+                        }
+                        onProgress.run();
+                    }
+                    if (--remaining[0] == 0) onComplete.run();
+                });
+            }
+        });
+    }
+
+    private void enqueueArchive(Call<JsonObject> call, int requestId,
+                                java.util.function.Consumer<JsonObject> onResult) {
+        archiveSearchCalls.add(call);
+        call.enqueue(new Callback<JsonObject>() {
+            @Override
+            public void onResponse(@NonNull Call<JsonObject> request, @NonNull Response<JsonObject> response) {
+                if (response.errorBody() != null) response.errorBody().close();
+                finish(request, response.body());
+            }
+
+            @Override
+            public void onFailure(@NonNull Call<JsonObject> request, @NonNull Throwable exception) {
+                finish(request, null);
+            }
+
+            private void finish(Call<JsonObject> request, JsonObject response) {
+                archiveSearchCalls.remove(request);
+                if (isAdded() && requestId == searchRequestId && !request.isCanceled()) {
+                    onResult.accept(response == null ? new JsonObject() : response);
                 }
-        );
+            }
+        });
     }
 
     private void fetchGoogleBooksPages(
@@ -3148,12 +3301,12 @@ public class LibraryFragment extends Fragment {
             int maxPages,
             List<GutendexBook> accumulated,
             int requestId,
-            boolean[] sourceAvailable,
+            Runnable onProgress,
             Runnable onComplete
     ) {
         fetchGutendexPageAttempt(
                 query, page, maxPages, accumulated, requestId,
-                sourceAvailable, onComplete, 0
+                onProgress, onComplete, 0
         );
     }
 
@@ -3163,7 +3316,7 @@ public class LibraryFragment extends Fragment {
             int maxPages,
             List<GutendexBook> accumulated,
             int requestId,
-            boolean[] sourceAvailable,
+            Runnable onProgress,
             Runnable onComplete,
             int retryAttempt
     ) {
@@ -3201,7 +3354,7 @@ public class LibraryFragment extends Fragment {
                                     && retryAttempt < MAX_GUTENDEX_RETRIES) {
                                 scheduleGutendexRetry(
                                         query, page, maxPages, accumulated, requestId,
-                                        sourceAvailable, onComplete, retryAttempt + 1,
+                                        onProgress, onComplete, retryAttempt + 1,
                                         "HTTP " + response.code()
                                 );
                             } else {
@@ -3210,10 +3363,10 @@ public class LibraryFragment extends Fragment {
                             return;
                         }
 
-                        sourceAvailable[0] = true;
                         GutendexResponse body = response.body();
                         if (body.results != null) {
                             accumulated.addAll(body.results);
+                            onProgress.run();
                         }
 
                         if (body.next != null
@@ -3222,7 +3375,7 @@ public class LibraryFragment extends Fragment {
                                 && !body.results.isEmpty()) {
                             fetchGutendexPages(
                                     query, page + 1, maxPages, accumulated, requestId,
-                                    sourceAvailable, onComplete
+                                    onProgress, onComplete
                             );
                         } else {
                             onComplete.run();
@@ -3239,7 +3392,7 @@ public class LibraryFragment extends Fragment {
                                 && retryAttempt < MAX_GUTENDEX_RETRIES) {
                             scheduleGutendexRetry(
                                     query, page, maxPages, accumulated, requestId,
-                                    sourceAvailable, onComplete, retryAttempt + 1,
+                                    onProgress, onComplete, retryAttempt + 1,
                                     t.getClass().getSimpleName()
                             );
                         } else {
@@ -3255,7 +3408,7 @@ public class LibraryFragment extends Fragment {
             int maxPages,
             List<GutendexBook> accumulated,
             int requestId,
-            boolean[] sourceAvailable,
+            Runnable onProgress,
             Runnable onComplete,
             int nextAttempt,
             String reason
@@ -3270,7 +3423,7 @@ public class LibraryFragment extends Fragment {
 
                     fetchGutendexPageAttempt(
                             query, page, maxPages, accumulated, requestId,
-                            sourceAvailable, onComplete, nextAttempt
+                            onProgress, onComplete, nextAttempt
                     );
                 },
                 delayMs
@@ -3287,11 +3440,11 @@ public class LibraryFragment extends Fragment {
             String query,
             List<ProjectGutenbergBook> accumulated,
             int requestId,
-            boolean[] sourceAvailable,
+            Runnable onProgress,
             Runnable onComplete
     ) {
         fetchProjectGutenbergSearchAttempt(
-                query, accumulated, requestId, sourceAvailable, onComplete, 0
+                query, accumulated, requestId, onProgress, onComplete, 0
         );
     }
 
@@ -3299,7 +3452,7 @@ public class LibraryFragment extends Fragment {
             String query,
             List<ProjectGutenbergBook> accumulated,
             int requestId,
-            boolean[] sourceAvailable,
+            Runnable onProgress,
             Runnable onComplete,
             int retryAttempt
     ) {
@@ -3309,9 +3462,9 @@ public class LibraryFragment extends Fragment {
         }
 
         String opdsQuery = normalizeProjectGutenbergQuery(query);
-        ProjectGutenbergClient.getApi()
-                .searchBooks(opdsQuery)
-                .enqueue(new Callback<ResponseBody>() {
+        Call<ResponseBody> search = ProjectGutenbergClient.getApi().searchBooks(opdsQuery);
+        search.timeout().timeout(12, java.util.concurrent.TimeUnit.SECONDS);
+        search.enqueue(new Callback<ResponseBody>() {
                     @Override
                     public void onResponse(
                             @NonNull Call<ResponseBody> call,
@@ -3329,8 +3482,8 @@ public class LibraryFragment extends Fragment {
                             if (isRetryableCatalogueStatus(response.code())
                                     && retryAttempt < MAX_OPDS_SEARCH_RETRIES) {
                                 scheduleProjectGutenbergSearchRetry(
-                                        query, accumulated, requestId, sourceAvailable,
-                                        onComplete, retryAttempt + 1
+                                        query, accumulated, requestId,
+                                        onProgress, onComplete, retryAttempt + 1
                                 );
                             } else {
                                 Log.w(
@@ -3374,7 +3527,6 @@ public class LibraryFragment extends Fragment {
                                         return;
                                     }
 
-                                    sourceAvailable[0] = true;
                                     Log.d(
                                             "ProjectGutenbergSearch",
                                             "OPDS listing returned " + candidates.size()
@@ -3382,7 +3534,7 @@ public class LibraryFragment extends Fragment {
                                     );
                                     fetchProjectGutenbergBookDetails(
                                             candidates, 0, accumulated, requestId,
-                                            sourceAvailable, onComplete, 0
+                                            onProgress, onComplete, 0
                                     );
                                 });
                             });
@@ -3402,8 +3554,8 @@ public class LibraryFragment extends Fragment {
                                 && isAdded()
                                 && retryAttempt < MAX_OPDS_SEARCH_RETRIES) {
                             scheduleProjectGutenbergSearchRetry(
-                                    query, accumulated, requestId, sourceAvailable,
-                                    onComplete, retryAttempt + 1
+                                    query, accumulated, requestId,
+                                    onProgress, onComplete, retryAttempt + 1
                             );
                         } else {
                             Log.w(
@@ -3421,7 +3573,7 @@ public class LibraryFragment extends Fragment {
             String query,
             List<ProjectGutenbergBook> accumulated,
             int requestId,
-            boolean[] sourceAvailable,
+            Runnable onProgress,
             Runnable onComplete,
             int nextAttempt
     ) {
@@ -3433,8 +3585,8 @@ public class LibraryFragment extends Fragment {
         );
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
                 () -> fetchProjectGutenbergSearchAttempt(
-                        query, accumulated, requestId, sourceAvailable,
-                        onComplete, nextAttempt
+                        query, accumulated, requestId,
+                        onProgress, onComplete, nextAttempt
                 ),
                 delayMs
         );
@@ -3450,7 +3602,7 @@ public class LibraryFragment extends Fragment {
             int index,
             List<ProjectGutenbergBook> accumulated,
             int requestId,
-            boolean[] sourceAvailable,
+            Runnable onProgress,
             Runnable onComplete,
             int retryAttempt
     ) {
@@ -3468,15 +3620,15 @@ public class LibraryFragment extends Fragment {
                 || candidate.bookPageUrl == null || candidate.bookPageUrl.trim().isEmpty()) {
             fetchProjectGutenbergBookDetails(
                     candidates, index + 1, accumulated, requestId,
-                    sourceAvailable, onComplete, 0
+                    onProgress, onComplete, 0
             );
             return;
         }
 
         String detailUrl = candidate.bookPageUrl + ".opds";
-        ProjectGutenbergClient.getApi()
-                .getBookDetail(detailUrl)
-                .enqueue(new Callback<ResponseBody>() {
+        Call<ResponseBody> detailRequest = ProjectGutenbergClient.getApi().getBookDetail(detailUrl);
+        detailRequest.timeout().timeout(12, java.util.concurrent.TimeUnit.SECONDS);
+        detailRequest.enqueue(new Callback<ResponseBody>() {
                     @Override
                     public void onResponse(
                             @NonNull Call<ResponseBody> call,
@@ -3495,7 +3647,7 @@ public class LibraryFragment extends Fragment {
                                     && retryAttempt < MAX_OPDS_DETAIL_RETRIES) {
                                 scheduleProjectGutenbergDetailRetry(
                                         candidates, index, accumulated, requestId,
-                                        sourceAvailable, onComplete, retryAttempt + 1
+                                        onProgress, onComplete, retryAttempt + 1
                                 );
                             } else {
                                 Log.w(
@@ -3505,7 +3657,7 @@ public class LibraryFragment extends Fragment {
                                 );
                                 fetchProjectGutenbergBookDetails(
                                         candidates, index + 1, accumulated, requestId,
-                                        sourceAvailable, onComplete, 0
+                                        onProgress, onComplete, 0
                                 );
                             }
                             return;
@@ -3540,6 +3692,7 @@ public class LibraryFragment extends Fragment {
                                             && parsedDetail.epubUrl != null
                                             && !parsedDetail.epubUrl.trim().isEmpty()) {
                                         accumulated.add(parsedDetail);
+                                        onProgress.run();
                                         Log.d(
                                                 "ProjectGutenbergSearch",
                                                 "Verified EPUB metadata for Gutenberg ID "
@@ -3549,7 +3702,7 @@ public class LibraryFragment extends Fragment {
 
                                     fetchProjectGutenbergBookDetails(
                                             candidates, index + 1, accumulated, requestId,
-                                            sourceAvailable, onComplete, 0
+                                            onProgress, onComplete, 0
                                     );
                                 });
                             });
@@ -3558,7 +3711,7 @@ public class LibraryFragment extends Fragment {
                             Log.w("ProjectGutenbergSearch", "Search executor is shutting down", e);
                             fetchProjectGutenbergBookDetails(
                                     candidates, index + 1, accumulated, requestId,
-                                    sourceAvailable, onComplete, 0
+                                    onProgress, onComplete, 0
                             );
                         }
                     }
@@ -3572,7 +3725,7 @@ public class LibraryFragment extends Fragment {
                                 && retryAttempt < MAX_OPDS_DETAIL_RETRIES) {
                             scheduleProjectGutenbergDetailRetry(
                                     candidates, index, accumulated, requestId,
-                                    sourceAvailable, onComplete, retryAttempt + 1
+                                    onProgress, onComplete, retryAttempt + 1
                             );
                         } else {
                             Log.w(
@@ -3582,7 +3735,7 @@ public class LibraryFragment extends Fragment {
                             );
                             fetchProjectGutenbergBookDetails(
                                     candidates, index + 1, accumulated, requestId,
-                                    sourceAvailable, onComplete, 0
+                                    onProgress, onComplete, 0
                             );
                         }
                     }
@@ -3594,7 +3747,7 @@ public class LibraryFragment extends Fragment {
             int index,
             List<ProjectGutenbergBook> accumulated,
             int requestId,
-            boolean[] sourceAvailable,
+            Runnable onProgress,
             Runnable onComplete,
             int nextAttempt
     ) {
@@ -3602,7 +3755,7 @@ public class LibraryFragment extends Fragment {
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
                 () -> fetchProjectGutenbergBookDetails(
                         candidates, index, accumulated, requestId,
-                        sourceAvailable, onComplete, nextAttempt
+                        onProgress, onComplete, nextAttempt
                 ),
                 delayMs
         );
@@ -3638,16 +3791,21 @@ public class LibraryFragment extends Fragment {
     }
 
     private void processCombinedResults(
+            List<UnifiedBookItem> offlineMatches,
+            List<UnifiedBookItem> archiveMatches,
             List<GoogleBookItem> googleItems,
             List<GutendexBook> gutendexItems,
-            List<ProjectGutenbergBook> projectGutenbergItems
+            List<ProjectGutenbergBook> projectGutenbergItems,
+            boolean searching,
+            boolean someSourcesStillPending
     ) {
-        List<UnifiedBookItem> unifiedList = new ArrayList<>();
+        List<UnifiedBookItem> unifiedList = new ArrayList<>(offlineMatches);
+        unifiedList.addAll(archiveMatches);
 
         // Add Gutenberg editions first because these have the actual EPUB files.
         if (gutendexItems != null) {
             for (GutendexBook gBook : gutendexItems) {
-                if (gBook == null || !Boolean.FALSE.equals(gBook.copyright)) {
+                if (gBook == null || gBook.id <= 0 || !Boolean.FALSE.equals(gBook.copyright)) {
                     continue;
                 }
 
@@ -3678,8 +3836,11 @@ public class LibraryFragment extends Fragment {
                 item.coverUrl = gBook.getCoverUrl();
                 item.isDownloadable = true;
                 item.downloadUrl = epubUrl;
-                item.gutendexBook = gBook;
                 item.gutenbergId = gBook.id;
+                if (gBook.languages != null && gBook.languages.size() == 1) item.language = gBook.languages.get(0);
+                item.categories = new ArrayList<>();
+                if (gBook.subjects != null) item.categories.addAll(gBook.subjects);
+                if (gBook.bookshelves != null) item.categories.addAll(gBook.bookshelves);
                 unifiedList.add(item);
             }
         }
@@ -3713,7 +3874,6 @@ public class LibraryFragment extends Fragment {
                     // Prefer the official OPDS acquisition URL over a cached catalogue URL.
                     existing.downloadUrl = pgBook.epubUrl;
                     existing.gutenbergId = pgBook.id;
-                    existing.projectGutenbergBook = pgBook;
                     existing.isDownloadable = true;
                     continue;
                 }
@@ -3727,8 +3887,8 @@ public class LibraryFragment extends Fragment {
                 item.coverUrl = pgBook.coverUrl;
                 item.isDownloadable = true;
                 item.downloadUrl = pgBook.epubUrl;
-                item.projectGutenbergBook = pgBook;
                 item.gutenbergId = pgBook.id;
+                item.language = pgBook.language;
                 unifiedList.add(item);
             }
         }
@@ -3801,6 +3961,7 @@ public class LibraryFragment extends Fragment {
         }
 
         if (getView() != null && googleBooksAdapter != null) {
+            catalogueResults = unifiedList;
             googleBooksAdapter.setBooks(unifiedList);
             if (savedFindMoreScrollState != null && googleBooksRecyclerView != null && googleBooksRecyclerView.getLayoutManager() != null) {
                 googleBooksRecyclerView.getLayoutManager().onRestoreInstanceState(savedFindMoreScrollState);
@@ -3808,17 +3969,12 @@ public class LibraryFragment extends Fragment {
             }
         }
 
-        if (getView() != null && googleBooksEmptyText != null) {
-            if (unifiedList.isEmpty()) {
-                googleBooksEmptyText.setVisibility(View.VISIBLE);
-                if (googleBooksEmptyText instanceof android.widget.TextView) {
-                    ((android.widget.TextView) googleBooksEmptyText)
-                            .setText("No books or previews found");
-                }
-            } else {
-                googleBooksEmptyText.setVisibility(View.GONE);
-            }
-        }
+        boolean waitingForResults = searching && unifiedList.isEmpty();
+        googleBooksProgress.setVisibility(waitingForResults ? View.VISIBLE : View.GONE);
+        googleBooksEmptyText.setVisibility(!searching && unifiedList.isEmpty() ? View.VISIBLE : View.GONE);
+        googleBooksEmptyText.setText(someSourcesStillPending
+                ? "Some sources are taking longer. No books found yet."
+                : "No books or previews found");
     }
 
     private UnifiedBookItem findGutenbergBookById(
@@ -3886,184 +4042,204 @@ public class LibraryFragment extends Fragment {
         return String.join(" ", parts);
     }
 
-    private void downloadGutenbergEpub(
-            String downloadUrl,
-            String fileName,
-            String title,
-            String author,
-            int gutenbergId,
-            List<String> categories
-    ) {
-        if (!isAdded()) {
+    private void downloadUnifiedBook(UnifiedBookItem book) {
+        if (!isAdded() || bookIngestor == null) {
+            return;
+        }
+        String key = book.catalogueKey();
+        if (!catalogueImports.add(key)) {
+            Toast.makeText(requireContext(), "This edition is already being added.", Toast.LENGTH_SHORT).show();
             return;
         }
 
-        Context appContext = requireContext().getApplicationContext();
+        List<UnifiedBookItem> sources = OfflineCatalogue.downloadSources(book, catalogueResults);
+        if (book.source == UnifiedBookItem.Source.GUTENBERG
+                && catalogueStates.get(CatalogueStatus.Endpoint.GUTENBERG_EPUB) == CatalogueStatus.State.MAINTENANCE
+                && sources.size() > 1) {
+            java.util.Collections.swap(sources, 0, 1);
+            Toast.makeText(requireContext(), "Gutenberg is under maintenance. Trying "
+                    + sources.get(0).source.label + "…", Toast.LENGTH_SHORT).show();
+        }
+        Context context = requireContext().getApplicationContext();
         BookIngestor ingestor = bookIngestor;
-        if (ingestor == null) {
-            Toast.makeText(requireContext(), "The library importer is not ready.", Toast.LENGTH_SHORT).show();
-            return;
-        }
+        int requestId = searchRequestId;
+        java.util.function.Consumer<String> reportFailure = failure -> finishCatalogueImport(key, failure, true);
+        java.util.function.Consumer<String> checkLateResults = failure -> {
+            boolean archiveAlreadyTried = sources.stream()
+                    .anyMatch(source -> source.source == UnifiedBookItem.Source.INTERNET_ARCHIVE);
+            if (archiveAlreadyTried || requestId != searchRequestId || getView() == null) {
+                reportFailure.accept(failure);
+                return;
+            }
 
-        if (getView() != null && googleBooksProgress != null) {
-            googleBooksProgress.setVisibility(View.VISIBLE);
-        }
-
-        ProjectGutenbergClient.getApi()
-                .downloadEpub(
-                        downloadUrl,
-                        "https://www.gutenberg.org/ebooks/" + gutenbergId
-                )
-                .enqueue(new Callback<ResponseBody>() {
-                    @Override
-                    public void onResponse(
-                            @NonNull Call<ResponseBody> call,
-                            @NonNull Response<ResponseBody> response
-                    ) {
-                        if (getView() != null && googleBooksProgress != null) {
-                            googleBooksProgress.setVisibility(View.GONE);
-                        }
-
-                        if (!response.isSuccessful() || response.body() == null) {
-                            if (response.errorBody() != null) {
-                                response.errorBody().close();
-                            }
-                            postDownloadMessage(
-                                    "EPUB download failed (HTTP " + response.code() + ")."
-                            );
-                            return;
-                        }
-
-                        ResponseBody body = response.body();
-                        try {
-                            downloadExecutor.execute(
-                                    () -> saveDownloadedEpub(
-                                            appContext, body, fileName, title, author, gutenbergId, categories, ingestor
-                                    )
-                            );
-                        } catch (java.util.concurrent.RejectedExecutionException e) {
-                            body.close();
-                            postDownloadMessage("The download could not be started.");
-                        }
-                    }
-
-                    @Override
-                    public void onFailure(
-                            @NonNull Call<ResponseBody> call,
-                            @NonNull Throwable t
-                    ) {
-                        if (getView() != null && googleBooksProgress != null) {
-                            googleBooksProgress.setVisibility(View.GONE);
-                        }
-                        Log.e("GutenbergDownload", "EPUB download request failed", t);
-                        postDownloadMessage(
-                                "Could not download this EPUB. Check your connection and try again."
-                        );
-                    }
-                });
+            Runnable checkArchive = () -> {
+                if (requestId != searchRequestId || getView() == null) {
+                    reportFailure.accept(failure);
+                    return;
+                }
+                List<UnifiedBookItem> matches = OfflineCatalogue.downloadSources(book, catalogueResults);
+                matches.removeIf(source -> source.source != UnifiedBookItem.Source.INTERNET_ARCHIVE);
+                tryCatalogueSources(context, ingestor, matches.iterator(), key, failure, reportFailure);
+            };
+            if (archiveSearchCalls.isEmpty()) {
+                checkArchive.run();
+            } else {
+                Toast.makeText(context, "Checking Internet Archive for a matching edition…",
+                        Toast.LENGTH_SHORT).show();
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(checkArchive, 6_000);
+            }
+        };
+        tryCatalogueSources(context, ingestor, sources.iterator(), key, null, checkLateResults);
     }
 
-    private void saveDownloadedEpub(
-            Context appContext,
-            ResponseBody responseBody,
-            String fileName,
-            String title,
-            String author,
-            int gutenbergId,
-            List<String> categories,
-            BookIngestor ingestor
-    ) {
-        List<String> effectiveCategories = categories;
-        if ((effectiveCategories == null || effectiveCategories.isEmpty()) && gutenbergId > 0) {
+    private void tryCatalogueSources(Context context, BookIngestor ingestor,
+                                     java.util.Iterator<UnifiedBookItem> sources, String key,
+                                     String previousFailure,
+                                     java.util.function.Consumer<String> onExhausted) {
+        if (!sources.hasNext()) {
+            onExhausted.accept(previousFailure);
+            return;
+        }
+
+        UnifiedBookItem book = sources.next();
+        String format = book.downloadFormat;
+        String formatLabel = format.toUpperCase(Locale.ROOT);
+        java.util.function.Consumer<String> tryNext = failure ->
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                        tryCatalogueSources(context, ingestor, sources, key, failure, onExhausted));
+        Runnable invalidBook = () -> tryNext.accept(book.source.label
+                + " did not return a readable " + formatLabel + ".");
+        if (isAdded() && getView() != null && previousFailure != null) {
+            Toast.makeText(context, "Trying " + book.source.label + " for this " + formatLabel
+                    + "…", Toast.LENGTH_SHORT).show();
+        }
+
+        if (book.assetPath != null) {
             try {
-                retrofit2.Call<com.reader.oghma.api.model.GutendexResponse> call = com.reader.oghma.api.GutendexClient.getApi()
-                        .byIds(String.valueOf(gutenbergId));
-                call.timeout().timeout(5, java.util.concurrent.TimeUnit.SECONDS);
-                retrofit2.Response<com.reader.oghma.api.model.GutendexResponse> resp = call.execute();
-                if (resp.isSuccessful() && resp.body() != null && resp.body().results != null && !resp.body().results.isEmpty()) {
-                    com.reader.oghma.api.model.GutendexBook gb = resp.body().results.get(0);
-                    if (gb != null) {
-                        List<String> fetched = new ArrayList<>();
-                        if (gb.subjects != null) fetched.addAll(gb.subjects);
-                        if (gb.bookshelves != null) fetched.addAll(gb.bookshelves);
-                        if (!fetched.isEmpty()) {
-                            effectiveCategories = fetched;
-                        }
-                    }
+                ingestor.importCatalogueBook(context.getAssets().open(book.assetPath),
+                        book, format, message -> finishCatalogueImport(key, message, false), invalidBook);
+            } catch (java.io.IOException exception) {
+                Log.e("CatalogueDownload", "Could not open bundled EPUB", exception);
+                invalidBook.run();
+            }
+            return;
+        }
+
+        if (previousFailure == null && isAdded() && getView() != null) {
+            Toast.makeText(context, "Downloading from " + book.source.label + "…",
+                    Toast.LENGTH_SHORT).show();
+        }
+        String url = book.downloadUrl;
+        if (url.startsWith("http://")) {
+            url = "https://" + url.substring(7);
+        }
+        Call<ResponseBody> transfer = book.source == UnifiedBookItem.Source.GUTENBERG
+                ? ProjectGutenbergClient.getApi().downloadEpub(url,
+                        "https://www.gutenberg.org/ebooks/" + book.gutenbergId)
+                : WikimediaClient.download(url);
+        transfer.enqueue(new Callback<ResponseBody>() {
+            @Override
+            public void onResponse(@NonNull Call<ResponseBody> call,
+                                   @NonNull Response<ResponseBody> response) {
+                ResponseBody body = response.body();
+                if (!response.isSuccessful() || body == null) {
+                    if (response.errorBody() != null) response.errorBody().close();
+                    tryNext.accept(book.source.label + " returned HTTP " + response.code() + ".");
+                    return;
                 }
-            } catch (Exception ignored) {
-                effectiveCategories = null;
+                try {
+                    downloadExecutor.execute(() -> saveCatalogueBook(context, ingestor, body, book, key, tryNext, invalidBook));
+                } catch (java.util.concurrent.RejectedExecutionException exception) {
+                    body.close();
+                    finishCatalogueImport(key, "The download could not be started.", false);
+                }
             }
-        }
 
-        File tempFile = new File(
-                appContext.getCacheDir(),
-                "gutenberg_epub_" + System.currentTimeMillis() + ".epub"
-        );
-
-        try (
-                ResponseBody body = responseBody;
-                InputStream inputStream = body.byteStream();
-                FileOutputStream outputStream = new FileOutputStream(tempFile)
-        ) {
-            byte[] buffer = new byte[8192];
-            int bytesRead;
-            while ((bytesRead = inputStream.read(buffer)) != -1) {
-                outputStream.write(buffer, 0, bytesRead);
+            @Override
+            public void onFailure(@NonNull Call<ResponseBody> call, @NonNull Throwable exception) {
+                Log.w("CatalogueDownload", formatLabel + " request failed for " + book.source.label, exception);
+                tryNext.accept("Oghma couldn’t download this " + formatLabel + " from "
+                        + book.source.label + ".");
             }
-        } catch (Exception e) {
-            Log.e("GutenbergDownload", "Could not save downloaded EPUB", e);
-            if (tempFile.exists()) {
-                tempFile.delete();
-            }
-            postDownloadMessage("The EPUB could not be saved.");
-            return;
-        }
+        });
+    }
 
-        if (!isValidEpub(tempFile)) {
-            Log.e("GutenbergDownload", "The server response is not a valid EPUB file.");
-            if (tempFile.exists()) {
-                tempFile.delete();
-            }
-            postDownloadMessage(
-                    "The server did not return a valid EPUB. Try another result."
-            );
-            return;
-        }
-
-        try {
-            FileInputStream importStream = new FileInputStream(tempFile) {
-                @Override
-                public void close() throws java.io.IOException {
+    private void saveCatalogueBook(Context context, BookIngestor ingestor, ResponseBody responseBody,
+                                   UnifiedBookItem book, String key, java.util.function.Consumer<String> tryNext,
+                                   Runnable invalidBook) {
+        String format = book.downloadFormat;
+        String formatLabel = format.toUpperCase(Locale.ROOT);
+        File temporaryFile = null;
+        boolean handedToImporter = false;
+        try (ResponseBody body = responseBody) {
+            temporaryFile = File.createTempFile("catalogue-", "." + format, context.getCacheDir());
+            try (InputStream input = body.byteStream();
+                 FileOutputStream output = new FileOutputStream(temporaryFile)) {
+                byte[] buffer = new byte[8192];
+                int count;
+                while (true) {
                     try {
-                        super.close();
-                    } finally {
-                        if (tempFile.exists()) {
-                            tempFile.delete();
-                        }
+                        count = input.read(buffer);
+                    } catch (java.io.IOException exception) {
+                        Log.w("CatalogueDownload", "Interrupted download from " + book.source.label, exception);
+                        tryNext.accept("The download from " + book.source.label + " was interrupted.");
+                        return;
                     }
+                    if (count == -1) break;
+                    output.write(buffer, 0, count);
                 }
-            };
-
-            ingestor.importDownloadedBook(
-                    importStream,
-                    fileName,
-                    "epub",
-                    title,
-                    author,
-                    effectiveCategories
-            );
-
-            postDownloadMessage(
-                    "EPUB downloaded. Adding it to your library."
-            );
-        } catch (java.io.IOException e) {
-            Log.e("GutenbergDownload", "Could not pass EPUB to the library importer", e);
-            if (tempFile.exists()) {
-                tempFile.delete();
             }
-            postDownloadMessage("The EPUB could not be imported.");
+            if (!("pdf".equals(format) ? hasPdfHeader(temporaryFile) : isValidEpub(temporaryFile))) {
+                invalidBook.run();
+                return;
+            }
+
+            File savedFile = temporaryFile;
+            InputStream importStream = new FileInputStream(savedFile);
+            ingestor.importCatalogueBook(importStream, book, format, message -> {
+                savedFile.delete();
+                finishCatalogueImport(key, message, false);
+            }, () -> {
+                savedFile.delete();
+                invalidBook.run();
+            });
+            handedToImporter = true;
+        } catch (java.io.IOException exception) {
+            Log.w("CatalogueDownload", "Could not save " + formatLabel + " from " + book.source.label, exception);
+            finishCatalogueImport(key, "The " + formatLabel + " could not be saved to this device.", false);
+        } finally {
+            if (!handedToImporter && temporaryFile != null) temporaryFile.delete();
         }
+    }
+
+    private boolean hasPdfHeader(File file) throws java.io.IOException {
+        try (InputStream input = new FileInputStream(file)) {
+            for (byte expected : "%PDF-".getBytes(StandardCharsets.US_ASCII)) {
+                if (input.read() != expected) return false;
+            }
+            return true;
+        }
+    }
+
+    private void finishCatalogueImport(String key, String message, boolean offerStatus) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            catalogueImports.remove(key);
+            View root = getView();
+            if (root == null || !isAdded()) {
+                return;
+            }
+            if (offerStatus) {
+                if (catalogueChecks.isEmpty()
+                        || !catalogueStates.containsValue(CatalogueStatus.State.CHECKING)) {
+                    refreshCatalogueStatus();
+                }
+                com.google.android.material.snackbar.Snackbar.make(root, message,
+                        com.google.android.material.snackbar.Snackbar.LENGTH_LONG)
+                        .setAction("Source status", view -> showCatalogueStatus()).show();
+            } else {
+                Toast.makeText(requireContext(), message, Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     private boolean isValidEpub(File file) {

@@ -1,0 +1,6 @@
+<resources>
+    <color name="catalogue_online">@color/success</color>
+    <color name="catalogue_offline">@color/error</color>
+    <color name="catalogue_checking">@color/warning</color>
+    <color name="catalogue_browser_link">@color/accent_blue</color>
+</resources>

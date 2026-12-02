@@ -1,0 +1,11 @@
+Unmodified Standard Ebooks public-domain editions. Each EPUB retains its credits and license.
+
+moby-dick.epub — https://standardebooks.org/ebooks/herman-melville/moby-dick
+dracula.epub — https://standardebooks.org/ebooks/bram-stoker/dracula
+romeo-and-juliet.epub — https://standardebooks.org/ebooks/william-shakespeare/romeo-and-juliet
+war-of-the-worlds.epub — https://standardebooks.org/ebooks/h-g-wells/the-war-of-the-worlds
+dorian-gray.epub — https://standardebooks.org/ebooks/oscar-wilde/the-picture-of-dorian-gray
+time-machine.epub — https://standardebooks.org/ebooks/h-g-wells/the-time-machine
+little-women.epub — https://standardebooks.org/ebooks/louisa-may-alcott/little-women
+secret-garden.epub — https://standardebooks.org/ebooks/frances-hodgson-burnett/the-secret-garden
+metamorphosis-de.epub — Franz Kafka’s 1915 German original, packaged from the Wikisource transcription at https://de.wikisource.org/wiki/Spezial:Permalink/3778141

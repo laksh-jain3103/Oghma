@@ -3,9 +3,10 @@ package com.reader.oghma.data.entity;
 import androidx.annotation.NonNull;
 import androidx.room.ColumnInfo;
 import androidx.room.Entity;
+import androidx.room.Index;
 import androidx.room.PrimaryKey;
 
-@Entity
+@Entity(indices = @Index(value = "catalogueKey", unique = true))
 public class Book {
     @PrimaryKey(autoGenerate = true)
     public int bookId;
@@ -14,6 +15,8 @@ public class Book {
     public String filePath;
     public String coverPath;
     public String format;
+    public String catalogueSource;
+    public String catalogueKey;
     public long addedAt;
     public boolean isBookmarked;
 

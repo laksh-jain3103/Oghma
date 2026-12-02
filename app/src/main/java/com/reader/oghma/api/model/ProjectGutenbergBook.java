@@ -10,6 +10,7 @@ public class ProjectGutenbergBook {
     public int id;
     public String title;
     public String publishedDate;
+    public String language;
     public String epubUrl;
     public String coverUrl;
     public String bookPageUrl;

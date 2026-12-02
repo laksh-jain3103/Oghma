@@ -36,7 +36,7 @@ import com.reader.oghma.data.entity.TagSuppression;
                 TagSuppression.class,
                 PageMarker.class
         },
-        version = 7,
+        version = 8,
         exportSchema = true
 )
 public abstract class OghmaDatabase
@@ -314,6 +314,15 @@ public abstract class OghmaDatabase
                 }
             };
 
+    private static final Migration MIGRATION_7_8 = new Migration(7, 8) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase database) {
+            database.execSQL("ALTER TABLE Book ADD COLUMN catalogueSource TEXT");
+            database.execSQL("ALTER TABLE Book ADD COLUMN catalogueKey TEXT");
+            database.execSQL("CREATE UNIQUE INDEX index_Book_catalogueKey ON Book(catalogueKey)");
+        }
+    };
+
     public static OghmaDatabase getInstance(
             Context context
     ) {
@@ -336,7 +345,8 @@ public abstract class OghmaDatabase
                                             MIGRATION_3_4,
                                             MIGRATION_4_5,
                                             MIGRATION_5_6,
-                                            MIGRATION_6_7
+                                            MIGRATION_6_7,
+                                            MIGRATION_7_8
                                     )
                                     .build();
                 }
