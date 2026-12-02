@@ -269,10 +269,6 @@ class TranslatePopup(private val context: Context) {
                 content.addView(message("Working out which language this is\u2026"))
             }
 
-            is TranslationFlow.State.CheckingPacks -> {
-                content.addView(message("Checking language packs…"))
-            }
-
             is TranslationFlow.State.Translating -> {
 
                 subtitleView.text = route(state.source, state.target)
@@ -304,7 +300,6 @@ class TranslatePopup(private val context: Context) {
                     )
                 )
 
-                content.addView(actionLink("Change source language") { pickSource(state.language) })
                 content.addView(settingsLink())
             }
 
@@ -318,9 +313,6 @@ class TranslatePopup(private val context: Context) {
                     actionLink("Try again") { flow?.retry() }
                 )
 
-                flow?.currentSource?.takeIf { it.isNotEmpty() }?.let { current ->
-                    content.addView(actionLink("Change source language") { pickSource(current) })
-                }
                 content.addView(settingsLink())
             }
         }
@@ -334,8 +326,9 @@ class TranslatePopup(private val context: Context) {
         if (EasterEgg.blocksAny(state.missing)) {
 
             content.addView(message(EasterEgg.MESSAGE))
+
             content.addView(chipsRow(state.target))
-            content.addView(actionLink("Change source language") { pickSource(state.source) })
+
             content.addView(settingsLink())
 
             return
@@ -358,7 +351,7 @@ class TranslatePopup(private val context: Context) {
         )
 
         content.addView(chipsRow(state.target))
-        content.addView(actionLink("Change source language") { pickSource(state.source) })
+
         content.addView(settingsLink())
     }
 

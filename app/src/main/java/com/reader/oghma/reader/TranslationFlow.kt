@@ -24,8 +24,6 @@ class TranslationFlow(
 
         object Detecting : State()
 
-        object CheckingPacks : State()
-
         /** The packs in [missing] are not on the device. Waits for [confirmDownload]. */
         class NeedsDownload(val source: String, val target: String, val missing: List<String>) : State()
 
@@ -170,8 +168,6 @@ class TranslationFlow(
 
             return
         }
-
-        report(State.CheckingPacks)
 
         engine.downloadedLanguages { downloaded ->
 

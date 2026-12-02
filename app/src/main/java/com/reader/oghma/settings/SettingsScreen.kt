@@ -60,7 +60,7 @@ class SettingsScreen(
 
     private val targets = TranslationPrefs.getTargets(context).toMutableList()
 
-    private var downloaded: Set<String> = setOf("en")
+    private var downloaded: Set<String> = emptySet()
 
     private val busy = HashSet<String>()
 
@@ -332,7 +332,7 @@ class SettingsScreen(
 
         engine.downloadedLanguages { set ->
 
-            if (set != null) downloaded = set + "en"
+            downloaded = set ?: emptySet()
 
             updatePackButtons()
         }
@@ -353,10 +353,6 @@ class SettingsScreen(
 
             when {
 
-                code == "en" -> {
-                    row.action.text = "Built in"
-                    row.action.setTextColor(textSecondary)
-                }
                 code in busy -> {
                     row.action.text = "Working\u2026"
                     row.action.setTextColor(textSecondary)
@@ -381,7 +377,7 @@ class SettingsScreen(
 
     private fun onPackAction(code: String) {
 
-        if (code == "en" || code in busy) return
+        if (code in busy) return
 
         // Easter egg: this pack shows a message instead of downloading.
         if (EasterEgg.blocks(code) && code !in downloaded) {
