@@ -24,6 +24,8 @@ class TranslationFlow(
 
         object Detecting : State()
 
+        object CheckingPacks : State()
+
         /** The packs in [missing] are not on the device. Waits for [confirmDownload]. */
         class NeedsDownload(val source: String, val target: String, val missing: List<String>) : State()
 
@@ -106,7 +108,7 @@ class TranslationFlow(
     /** The reader says what language the text is really in. */
     fun changeSource(newSource: String) {
 
-        if (text.isEmpty()) return
+        if (text.isEmpty() || newSource !in supported) return
 
         source = newSource
 
@@ -160,6 +162,8 @@ class TranslationFlow(
 
     private fun proceed(gen: Int) {
 
+        missing = emptyList()
+
         if (target == source) {
 
             report(State.SameLanguage(source))
@@ -167,16 +171,20 @@ class TranslationFlow(
             return
         }
 
+        report(State.CheckingPacks)
+
         engine.downloadedLanguages { downloaded ->
 
             if (stale(gen)) return@downloadedLanguages
 
-            // English is always treated as present; the engine fetches it itself when needed.
-            val needed = listOf(source, target).filter { it != "en" }.distinct()
+            if (downloaded == null) {
+                report(State.Failed("Couldn’t check the language packs.", "Try again or open Settings to manage your packs."))
+                return@downloadedLanguages
+            }
 
-            // If the list of packs could not be read, just try: the engine downloads what it needs.
-            missing =
-                if (downloaded == null) emptyList() else needed.filter { it !in downloaded }
+            // ML Kit uses English as its pivot and only needs models for the other languages.
+            val needed = listOf(source, target).filter { it != "en" }.distinct()
+            missing = needed.filter { it !in downloaded }
 
             if (missing.isNotEmpty()) {
 

@@ -1,5 +1,8 @@
 package com.reader.oghma.reader
 
+import android.os.Handler
+import android.os.Looper
+import com.google.android.gms.tasks.Task
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.common.model.RemoteModelManager
 import com.google.mlkit.nl.languageid.LanguageIdentification
@@ -25,50 +28,38 @@ class MlKitTranslationEngine : TranslationEngine {
     override fun supportedLanguages(): List<String> = TranslateLanguage.getAllLanguages()
 
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     override fun detectLanguage(text: String, callback: (String?) -> Unit) {
-
-        val client = identifier ?: LanguageIdentification.getClient().also { identifier = it }
-
-        client.identifyLanguage(text)
-            .addOnSuccessListener { code -> callback(code) }
-            .addOnFailureListener { callback(null) }
+        runTask(5_000, {
+            val client = identifier ?: LanguageIdentification.getClient().also { identifier = it }
+            client.identifyLanguage(text)
+        }) { code, _ -> callback(code) }
     }
-
 
     override fun downloadedLanguages(callback: (Set<String>?) -> Unit) {
-
-        modelManager.getDownloadedModels(TranslateRemoteModel::class.java)
-            .addOnSuccessListener { models -> callback(models.map { it.language }.toSet()) }
-            .addOnFailureListener { callback(null) }
+        runTask(8_000, { modelManager.getDownloadedModels(TranslateRemoteModel::class.java) }) { models, _ ->
+            callback(models?.map { it.language }?.toSet())
+        }
     }
-
 
     override fun download(language: String, callback: (Boolean, String?) -> Unit) {
-
         if (EasterEgg.blocks(language)) {
-
             callback(false, EasterEgg.MESSAGE)
-
             return
         }
-
-        val model = TranslateRemoteModel.Builder(language).build()
-
-        modelManager.download(model, DownloadConditions.Builder().build())
-            .addOnSuccessListener { callback(true, null) }
-            .addOnFailureListener { callback(false, describe(it)) }
+        runTask(120_000, {
+            val model = TranslateRemoteModel.Builder(language).build()
+            modelManager.download(model, DownloadConditions.Builder().build())
+        }) { _, error -> callback(error == null, error) }
     }
-
 
     override fun delete(language: String, callback: (Boolean) -> Unit) {
-
-        val model = TranslateRemoteModel.Builder(language).build()
-
-        modelManager.deleteDownloadedModel(model)
-            .addOnSuccessListener { callback(true) }
-            .addOnFailureListener { callback(false) }
+        runTask(12_000, {
+            val model = TranslateRemoteModel.Builder(language).build()
+            modelManager.deleteDownloadedModel(model)
+        }) { _, error -> callback(error == null) }
     }
-
 
     override fun translate(
         text: String,
@@ -76,65 +67,56 @@ class MlKitTranslationEngine : TranslationEngine {
         target: String,
         callback: (String?, String?) -> Unit
     ) {
-
-        // translate() would quietly download a missing pack, so Hebrew is only allowed if it is
-        // already on the device.
-        val blocked = listOf(source, target).firstOrNull { EasterEgg.blocks(it) }
-
-        if (blocked != null) {
-
-            val model = TranslateRemoteModel.Builder(blocked).build()
-
-            modelManager.isModelDownloaded(model)
-                .addOnSuccessListener { present ->
-
-                    if (present) {
-                        translateNow(text, source, target, callback)
-                    } else {
-                        callback(null, EasterEgg.MESSAGE)
-                    }
-                }
-                .addOnFailureListener { callback(null, EasterEgg.MESSAGE) }
-
+        val translator = try {
+            val options = TranslatorOptions.Builder()
+                .setSourceLanguage(source)
+                .setTargetLanguage(target)
+                .build()
+            Translation.getClient(options)
+        } catch (e: Exception) {
+            callback(null, describe(e))
             return
         }
 
-        translateNow(text, source, target, callback)
+        // The flow checks and downloads packs before reaching this on-device operation.
+        runTask(20_000, { translator.translate(text) }, translator::close, callback)
     }
 
-
-    private fun translateNow(
-        text: String,
-        source: String,
-        target: String,
-        callback: (String?, String?) -> Unit
+    private fun <T> runTask(
+        timeoutMs: Long,
+        start: () -> Task<T>,
+        release: () -> Unit = {},
+        callback: (T?, String?) -> Unit
     ) {
-
-        val options = TranslatorOptions.Builder()
-            .setSourceLanguage(source)
-            .setTargetLanguage(target)
-            .build()
-
-        val translator = Translation.getClient(options)
-
-        // Fetches whatever packs are still missing, then translates on the device.
-        translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
-            .addOnSuccessListener {
-
-                translator.translate(text)
-                    .addOnSuccessListener { result ->
-                        callback(result, null)
-                        translator.close()
-                    }
-                    .addOnFailureListener {
-                        callback(null, describe(it))
-                        translator.close()
-                    }
+        var completed = false
+        val timeout = Runnable {
+            if (!completed) {
+                completed = true
+                release()
+                callback(null, "This took too long. Try again.")
             }
-            .addOnFailureListener {
-                callback(null, describe(it))
-                translator.close()
+        }
+        mainHandler.postDelayed(timeout, timeoutMs)
+
+        fun finish(value: T?, error: String?) {
+            if (completed) return
+            completed = true
+            mainHandler.removeCallbacks(timeout)
+            release()
+            callback(value, error)
+        }
+
+        try {
+            start().addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    finish(task.result, null)
+                } else {
+                    finish(null, task.exception?.let(::describe) ?: "The operation was cancelled.")
+                }
             }
+        } catch (e: Exception) {
+            finish(null, describe(e))
+        }
     }
 
 

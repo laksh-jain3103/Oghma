@@ -23,7 +23,7 @@ interface TranslationEngine {
     fun delete(language: String, callback: (Boolean) -> Unit)
 
     /**
-     * Translates [text]. Language packs that are still missing are downloaded first.
+     * Translates [text] on-device using packs already downloaded.
      * [callback] gets (translation, errorMessage): exactly one of them is null.
      */
     fun translate(text: String, source: String, target: String, callback: (String?, String?) -> Unit)
