@@ -53,6 +53,7 @@ import com.reader.oghma.data.entity.Progress;
 import com.reader.oghma.data.repository.ProgressRepository;
 import com.reader.oghma.search.GoogleBooksAdapter;
 import com.reader.oghma.search.OfflineCatalogue;
+import com.reader.oghma.search.SavedCatalogue;
 import com.reader.oghma.search.UnifiedBookItem;
 import com.reader.oghma.api.GutendexClient;
 import com.reader.oghma.api.InternetArchiveCatalogue;
@@ -2798,12 +2799,20 @@ public class LibraryFragment extends Fragment {
         final int[] sourcesPending = {4};
         final boolean[] searchWindowExpired = {false};
         List<UnifiedBookItem> archiveMatches = new ArrayList<>();
+        SavedCatalogue savedCatalogue = new SavedCatalogue(requireContext());
+        List<UnifiedBookItem> savedMatches = savedCatalogue.find(query);
 
         Runnable renderResults = () -> {
             if (requestId != searchRequestId || getView() == null || !isAdded()) {
                 return;
             }
-            processCombinedResults(offlineMatches, archiveMatches, googleBooksList, gutendexBooksList,
+            List<UnifiedBookItem> archiveResults = new ArrayList<>(archiveMatches);
+            java.util.Set<String> known = new java.util.HashSet<>();
+            for (UnifiedBookItem item : archiveResults) known.add(item.catalogueKey());
+            for (UnifiedBookItem item : savedMatches) {
+                if (known.add(item.catalogueKey())) archiveResults.add(item);
+            }
+            processCombinedResults(offlineMatches, archiveResults, googleBooksList, gutendexBooksList,
                     projectGutenbergBooksList, !searchWindowExpired[0] && sourcesPending[0] > 0,
                     searchWindowExpired[0] && sourcesPending[0] > 0);
         };
@@ -2819,7 +2828,10 @@ public class LibraryFragment extends Fragment {
                 renderResults.run();
             }
         }, 24_000);
-        fetchInternetArchive(query, requestId, archiveMatches, renderResults, sourceFinished);
+        fetchInternetArchive(query, requestId, archiveMatches, renderResults, () -> {
+            savedCatalogue.save(query, archiveMatches);
+            sourceFinished.run();
+        });
         fetchGoogleBooksPages(query, 0, 40, googleBooksList, requestId, sourceFinished);
         fetchGutendexPages(query, 1, 3, gutendexBooksList, requestId, renderResults, sourceFinished);
         fetchProjectGutenbergBooks(query, projectGutenbergBooksList, requestId, renderResults, sourceFinished);

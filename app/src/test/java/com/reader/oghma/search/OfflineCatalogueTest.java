@@ -73,7 +73,7 @@ public class OfflineCatalogueTest {
                 OfflineCatalogue.find("The Picture of Dorian Grey").get(0).title);
         UnifiedBookItem kafka = OfflineCatalogue.find("The Metamorphosis").get(0);
         assertEquals("de", kafka.language);
-        assertEquals("de", HttpUrl.get(kafka.downloadUrl).queryParameter("lang"));
+        assertEquals("de", HttpUrl.get(OfflineCatalogue.find("The Metamorphosis").get(1).downloadUrl).queryParameter("lang"));
     }
 
     @Test
@@ -83,6 +83,7 @@ public class OfflineCatalogueTest {
         book.title = "A previously unknown book";
         book.author = "Example Author";
         book.language = "en";
+        book.downloadUrl = "https://www.gutenberg.org/ebooks/123.epub3.images";
 
         UnifiedBookItem archive = new UnifiedBookItem();
         archive.source = UnifiedBookItem.Source.INTERNET_ARCHIVE;
@@ -90,6 +91,7 @@ public class OfflineCatalogueTest {
         archive.title = book.title;
         archive.author = book.author;
         archive.language = "eng";
+        archive.downloadUrl = "https://archive.org/download/example/book.epub";
 
         assertEquals(List.of(book, archive), OfflineCatalogue.downloadSources(book, List.of(archive)));
         archive.language = "de";
@@ -97,5 +99,32 @@ public class OfflineCatalogueTest {
         archive.language = "en";
         archive.downloadFormat = "pdf";
         assertEquals(List.of(book), OfflineCatalogue.downloadSources(book, List.of(archive)));
+    }
+
+    @Test
+    public void reportedTitlesCanBeFoundDuringAnOutage() {
+        for (String query : List.of("Moby-Dick", "Dracula", "Romeo and Juliet", "The War of the Worlds",
+                "Dorian Grey", "The Metamorphosis")) {
+            UnifiedBookItem result = OfflineCatalogue.find(query).get(0);
+            assertTrue(result.assetPath.startsWith("offline/"));
+        }
+    }
+
+    @Test
+    public void triesDistinctFileFromTheSameProviderAfterOtherProviders() {
+        UnifiedBookItem first = new UnifiedBookItem();
+        first.source = UnifiedBookItem.Source.INTERNET_ARCHIVE;
+        first.title = "Test Book";
+        first.author = "Test Author";
+        first.downloadUrl = "https://archive.org/download/first/book.epub";
+
+        UnifiedBookItem alternate = new UnifiedBookItem();
+        alternate.source = first.source;
+        alternate.title = first.title;
+        alternate.author = first.author;
+        alternate.isDownloadable = true;
+        alternate.downloadUrl = "https://archive.org/download/second/book.epub";
+        assertEquals(List.of(first, alternate),
+                OfflineCatalogue.downloadSources(first, List.of(first, alternate, alternate)));
     }
 }

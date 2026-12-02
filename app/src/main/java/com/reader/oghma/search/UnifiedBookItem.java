@@ -10,7 +10,7 @@ public class UnifiedBookItem {
         WIKISOURCE("Wikisource"),
         WIKIMEDIA_COMMONS("Wikimedia Commons"),
         INTERNET_ARCHIVE("Internet Archive"),
-        BUNDLED("Standard Ebooks"),
+        BUNDLED("Included with Oghma"),
         GOOGLE_BOOKS("Google Books");
 
         public final String label;

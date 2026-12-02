@@ -18,6 +18,18 @@ public final class OfflineCatalogue {
             {"sherlock-holmes", "The Adventures of Sherlock Holmes", "Arthur Conan Doyle"}
     };
 
+    private static final String[][] OFFLINE_EDITIONS = {
+            {"moby-dick", "Moby-Dick", "Herman Melville"},
+            {"dracula", "Dracula", "Bram Stoker"},
+            {"romeo-and-juliet", "Romeo and Juliet", "William Shakespeare"},
+            {"war-of-the-worlds", "The War of the Worlds", "H. G. Wells"},
+            {"dorian-gray", "The Picture of Dorian Gray", "Oscar Wilde"},
+            {"time-machine", "The Time Machine", "H. G. Wells"},
+            {"little-women", "Little Women", "Louisa May Alcott"},
+            {"secret-garden", "The Secret Garden", "Frances Hodgson Burnett"},
+            {"metamorphosis-de", "The Metamorphosis / Die Verwandlung (German original)", "Franz Kafka", "de"}
+    };
+
     private static final String[][] WIKISOURCE_BOOKS = {
             {WIKISOURCE_TITLE, WIKISOURCE_TITLE, "Robert Louis Stevenson"},
             {"The Wonderful Wizard of Oz", "The Wonderful Wizard of Oz", "L. Frank Baum"},
@@ -58,6 +70,7 @@ public final class OfflineCatalogue {
         List<UnifiedBookItem> books = new ArrayList<>();
         addMatches(books, STARTER_BOOKS, UnifiedBookItem.Source.BUNDLED, normalized);
         if (!normalized.isEmpty()) {
+            addMatches(books, OFFLINE_EDITIONS, UnifiedBookItem.Source.BUNDLED, normalized);
             addMatches(books, WIKISOURCE_BOOKS, UnifiedBookItem.Source.WIKISOURCE, normalized);
             addMatches(books, COMMONS_PDFS, UnifiedBookItem.Source.WIKIMEDIA_COMMONS, normalized);
         }
@@ -111,16 +124,24 @@ public final class OfflineCatalogue {
         alternatives.addAll(onlineEditions);
         java.util.Set<UnifiedBookItem.Source> seen = java.util.EnumSet.noneOf(UnifiedBookItem.Source.class);
         for (UnifiedBookItem source : sources) seen.add(source.source);
+        List<UnifiedBookItem> sameProvider = new ArrayList<>();
+        java.util.Set<String> usedLocations = new java.util.HashSet<>();
+        for (UnifiedBookItem source : sources) usedLocations.add(source.assetPath == null ? source.downloadUrl : source.assetPath);
         for (UnifiedBookItem candidate : alternatives) {
             if (candidate.isDownloadable && candidate.title != null && candidate.author != null
                     && selected.downloadFormat.equals(candidate.downloadFormat)
                     && compatibleLanguages(selected.language, candidate.language)
                     && titleKey.equals(normalizedIdentity(candidate.title))
                     && authorKey.equals(normalizedIdentity(candidate.author))
-                    && seen.add(candidate.source)) {
-                sources.add(candidate);
+                    && usedLocations.add(candidate.assetPath == null ? candidate.downloadUrl : candidate.assetPath)) {
+                if (seen.add(candidate.source)) {
+                    sources.add(candidate);
+                } else if (candidate.downloadUrl != null && sameProvider.size() < 2) {
+                    sameProvider.add(candidate);
+                }
             }
         }
+        sources.addAll(sameProvider);
         return sources;
     }
 
@@ -161,10 +182,11 @@ public final class OfflineCatalogue {
             book.author = edition[2];
             book.isDownloadable = true;
             book.downloadFormat = format;
-            book.language = source == UnifiedBookItem.Source.WIKISOURCE && edition.length == 4 ? edition[3] : "en";
+            book.language = !pdf && edition.length == 4 ? edition[3] : "en";
             if (source == UnifiedBookItem.Source.BUNDLED) {
-                book.assetPath = "starter/" + edition[0] + ".epub";
-                book.coverUrl = "file:///android_asset/starter/" + edition[0] + ".jpg";
+                boolean starter = catalogue == STARTER_BOOKS;
+                book.assetPath = (starter ? "starter/" : "offline/") + edition[0] + ".epub";
+                if (starter) book.coverUrl = "file:///android_asset/starter/" + edition[0] + ".jpg";
             } else {
                 book.downloadUrl = pdf ? edition[0] : WikimediaClient.exportUrl(book.language, edition[0]);
             }
